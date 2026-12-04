@@ -1,0 +1,497 @@
+"""RagService: the only caller of the compiled graph.
+
+Chokepoints in this file:
+- `_context`: builds the per-invocation HarnessContext (HITL gate = killswitch AND flag AND NOT
+  forced off). Context is never checkpointed, so `_run` / `_astream` pass it on EVERY graph call
+  (query, resume, rewind replay and fork, streaming).
+- `_complete_turn`: the single place that derives the response status, saves the trace (ANSWERED
+  turns only, idempotent by trace_id) and records the episode.
+- `_lock_for`: one asyncio lock per internal (tenant-and-user-prefixed) thread id.
+Graph configs come only from `thread_config()`; this module never spells out their keys.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+import weakref
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+
+from rag_harness_service.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    ServiceError,
+    ThreadAwaitingApprovalError,
+    ThreadNotAwaitingApprovalError,
+    ThreadNotFoundError,
+)
+from rag_harness_service.core.flags import FlagName
+from rag_harness_service.core.observability import log_span, new_trace_id
+from rag_harness_service.core.safety import redact_pii
+from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.gateway.types import ModelKind
+from rag_harness_service.harness.context import (
+    APPROVAL_NODE,
+    COMPACT_NODE,
+    SYNTHESIZE_NODE,
+    HarnessContext,
+    HarnessDeps,
+    checkpoint_id_of,
+    internal_thread_id,
+    thread_config,
+)
+from rag_harness_service.harness.prompting import message_text
+from rag_harness_service.harness.retrieval import retrieve_chunks
+from rag_harness_service.harness.state import new_turn_input
+from rag_harness_service.models.domain import (
+    Episode,
+    ExecutionMode,
+    RetrievedChunk,
+    TraceRecord,
+    TurnStatus,
+)
+from rag_harness_service.repositories.base import EpisodicMemoryRepository, TraceRepository
+from rag_harness_service.schemas.rag import (
+    CheckpointListResponse,
+    CheckpointSummary,
+    QueryRequest,
+    QueryResponse,
+    ResumeRequest,
+    RewindRequest,
+)
+from rag_harness_service.services.contracts import (
+    ErrorEvent,
+    FinalEvent,
+    InterruptEvent,
+    StreamEvent,
+    TokenEvent,
+)
+
+if TYPE_CHECKING:
+    from langgraph.graph.state import CompiledStateGraph
+
+    from rag_harness_service.core.flags import FeatureFlags
+
+logger = logging.getLogger(__name__)
+
+MAX_LISTED_CHECKPOINTS: Final = 100
+STREAM_MODES: Final = ["updates", "messages"]
+INTERRUPT_KEY: Final = "__interrupt__"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTurn:
+    thread_id: str
+    config: RunnableConfig
+    graph_input: dict[str, Any]
+    model_alias: str
+
+
+def unique_in_order(items: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
+class RagService:
+    def __init__(
+        self,
+        *,
+        graph: CompiledStateGraph,
+        deps: HarnessDeps,
+        traces: TraceRepository,
+        episodic: EpisodicMemoryRepository,
+        flags: FeatureFlags,
+    ) -> None:
+        self._graph = graph
+        self._deps = deps
+        self._traces = traces
+        self._episodic = episodic
+        self._flags = flags
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    # ------------------------------------------------------------------ chokepoints
+
+    async def _context(self, identity: Identity, force_hitl_disabled: bool) -> HarnessContext:
+        settings = self._deps.settings
+        hitl = (
+            not force_hitl_disabled
+            and settings.enable_hitl_low_confidence
+            and await self._flags.is_enabled(FlagName.HITL_LOW_CONFIDENCE)
+        )
+        return HarnessContext(
+            identity=identity,
+            hitl_enabled=hitl,
+            hitl_min_confidence=settings.hitl_min_confidence,
+            compaction_enabled=await self._flags.is_enabled(FlagName.HISTORY_COMPACTION),
+            top_k=settings.retrieval_top_k,
+        )
+
+    async def _run(
+        self,
+        graph_input: dict[str, Any] | Command | None,
+        config: RunnableConfig,
+        identity: Identity,
+        *,
+        thread_id: str,
+        origin: Literal["api", "eval"] = "api",
+        force_hitl_disabled: bool = False,
+    ) -> dict[str, Any]:
+        # Span attributes are ids and enums only: never question, answer or retrieved text.
+        with log_span(
+            "rag.turn",
+            tenant_id=identity.tenant_id,
+            thread_id=thread_id,
+            origin=origin,
+            outcome="error",
+        ) as span:
+            context = await self._context(identity, force_hitl_disabled)
+            values = await self._graph.ainvoke(graph_input, config, context=context)
+            span["outcome"] = "interrupted" if values.get(INTERRUPT_KEY) else "completed"
+            return values
+
+    async def _astream(
+        self,
+        graph_input: dict[str, Any] | Command | None,
+        config: RunnableConfig,
+        identity: Identity,
+        *,
+        thread_id: str,
+        origin: Literal["api", "eval"] = "api",
+        force_hitl_disabled: bool = False,
+    ) -> AsyncIterator[tuple[str, Any]]:
+        with log_span(
+            "rag.turn",
+            tenant_id=identity.tenant_id,
+            thread_id=thread_id,
+            origin=origin,
+            outcome="error",
+            streaming=True,
+        ) as span:
+            context = await self._context(identity, force_hitl_disabled)
+            async for item in self._graph.astream(
+                graph_input, config, context=context, stream_mode=STREAM_MODES
+            ):
+                yield item
+            span["outcome"] = "completed"
+
+    def _lock_for(self, identity: Identity, thread_id: str) -> asyncio.Lock:
+        key = internal_thread_id(identity, thread_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
+    async def _complete_turn(
+        self,
+        identity: Identity,
+        thread_id: str,
+        values: dict[str, Any],
+        interrupts: Sequence[Any] | None,
+        origin: Literal["api", "eval"],
+    ) -> QueryResponse:
+        retrieved: list[RetrievedChunk] = values.get("retrieved", [])
+        doc_ids = unique_in_order([chunk["doc_id"] for chunk in retrieved])
+        modes = list(values.get("execution_modes", []))
+        confidence = values.get("confidence")
+
+        if interrupts:
+            return QueryResponse(
+                thread_id=thread_id,
+                trace_id=None,
+                status=TurnStatus.AWAITING_APPROVAL,
+                answer=None,
+                retrieved_doc_ids=doc_ids,
+                confidence=confidence,
+                execution_modes=modes,
+                interrupt=dict(interrupts[0].value),
+            )
+
+        status = TurnStatus(values.get("status", TurnStatus.RUNNING.value))
+        if status is TurnStatus.DECLINED:
+            return QueryResponse(
+                thread_id=thread_id,
+                trace_id=None,
+                status=status,
+                answer=None,
+                retrieved_doc_ids=doc_ids,
+                confidence=confidence,
+                execution_modes=modes,
+            )
+        if status is not TurnStatus.ANSWERED or values.get("answer") is None:
+            raise ServiceError("turn finished without an answer or an interrupt")
+
+        trace_id: str = values["turn_id"]
+        now = datetime.now(UTC)
+        model_alias: str = values["model_alias"]
+        route = self._deps.models.resolve(model_alias, ModelKind.CHAT)
+        await self._traces.save(
+            TraceRecord(
+                trace_id=trace_id,
+                tenant_id=identity.tenant_id,
+                user_id=identity.user_id,
+                thread_id=thread_id,
+                question=values["question"],
+                effective_question=values["effective_question"],
+                retrieved_doc_ids=tuple(doc_ids),
+                retrieved_chunk_ids=tuple(chunk["chunk_id"] for chunk in retrieved),
+                answer=values["answer"],
+                model_alias=model_alias,
+                model_id=route.model_id,
+                prompt_version=values["prompt_version"],
+                skill_name=values.get("skill"),
+                skill_version=values.get("skill_version"),
+                execution_modes=tuple(modes),
+                citations_verified=values["citations_verified"],
+                unknown_citations=tuple(values["unknown_citations"]),
+                origin=origin,
+                created_at=now,
+            )
+        )
+        await self._episodic.record(
+            Episode(
+                tenant_id=identity.tenant_id,
+                user_id=identity.user_id,
+                thread_id=thread_id,
+                trace_id=trace_id,
+                question=values["effective_question"],
+                answer=values["answer"],
+                created_at=now,
+            )
+        )
+        return QueryResponse(
+            thread_id=thread_id,
+            trace_id=trace_id,
+            status=status,
+            answer=values["answer"],
+            citations=list(values["cited_doc_ids"]),
+            unknown_citations=list(values["unknown_citations"]),
+            citations_verified=values["citations_verified"],
+            retrieved_doc_ids=doc_ids,
+            confidence=confidence,
+            execution_modes=modes,
+        )
+
+    # ------------------------------------------------------------------ validation helpers
+
+    def _validate_alias(self, alias: str | None) -> str:
+        resolved = alias or self._deps.settings.chat_alias_synthesis
+        self._deps.models.resolve(resolved, ModelKind.CHAT)  # UnknownModelAliasError -> 422
+        return resolved
+
+    def _prepare_turn(
+        self,
+        identity: Identity,
+        request: QueryRequest,
+        *,
+        origin: Literal["api", "eval"],
+    ) -> PreparedTurn:
+        alias = self._validate_alias(request.model_alias)
+        if request.skill:
+            self._deps.skills.load(request.skill)  # InvalidRequestError / UnknownSkillError
+        thread_id = request.thread_id or uuid.uuid4().hex
+        config = thread_config(identity, thread_id)  # validates thread_id
+        return PreparedTurn(
+            thread_id=thread_id,
+            config=config,
+            graph_input=self._turn_input(
+                question=request.question,
+                alias=alias,
+                skill=request.skill,
+                origin=origin,
+            ),
+            model_alias=alias,
+        )
+
+    def _turn_input(
+        self, *, question: str, alias: str, skill: str | None, origin: Literal["api", "eval"]
+    ) -> dict[str, Any]:
+        redaction = redact_pii(question)
+        modes: list[str] = []
+        if redaction.redacted:
+            modes.append(ExecutionMode.PII_REDACTED.value)
+        if skill:
+            modes.append(ExecutionMode.SKILL.value)
+        if origin == "eval":
+            modes.append(ExecutionMode.EVAL.value)
+        return new_turn_input(
+            turn_id=new_trace_id(),
+            question=redaction.text,
+            model_alias=alias,
+            skill=skill,
+            execution_modes=modes,
+        )
+
+    async def _assert_not_awaiting(self, config: RunnableConfig) -> None:
+        snapshot = await self._graph.aget_state(config)
+        if snapshot.next == (APPROVAL_NODE,):
+            raise ThreadAwaitingApprovalError("thread is awaiting approval; resume it first")
+
+    # ------------------------------------------------------------------ protocol
+
+    async def query(
+        self,
+        identity: Identity,
+        request: QueryRequest,
+        *,
+        origin: Literal["api", "eval"] = "api",
+        force_hitl_disabled: bool = False,
+    ) -> QueryResponse:
+        turn = self._prepare_turn(identity, request, origin=origin)
+        async with self._lock_for(identity, turn.thread_id):
+            await self._assert_not_awaiting(turn.config)
+            values = await self._run(
+                turn.graph_input,
+                turn.config,
+                identity,
+                thread_id=turn.thread_id,
+                origin=origin,
+                force_hitl_disabled=force_hitl_disabled,
+            )
+            return await self._complete_turn(
+                identity, turn.thread_id, values, values.get(INTERRUPT_KEY), origin
+            )
+
+    async def open_stream(
+        self, identity: Identity, request: QueryRequest
+    ) -> AsyncIterator[StreamEvent]:
+        turn = self._prepare_turn(identity, request, origin="api")
+        await self._assert_not_awaiting(turn.config)  # eager: a real HTTP error before any byte
+        return self._stream_events(identity, turn)
+
+    async def _stream_events(
+        self, identity: Identity, turn: PreparedTurn
+    ) -> AsyncIterator[StreamEvent]:
+        async with self._lock_for(identity, turn.thread_id):
+            try:
+                await self._assert_not_awaiting(turn.config)
+                interrupts: list[Any] = []
+                async for mode, chunk in self._astream(
+                    turn.graph_input, turn.config, identity, thread_id=turn.thread_id
+                ):
+                    if mode == "messages":
+                        message, metadata = chunk
+                        if (
+                            metadata.get("langgraph_node") == SYNTHESIZE_NODE
+                            and isinstance(message, AIMessage)
+                            and (text := message_text(message))
+                        ):
+                            yield TokenEvent(text=text)
+                    elif mode == "updates" and INTERRUPT_KEY in chunk:
+                        interrupts.extend(chunk[INTERRUPT_KEY])
+                if interrupts:
+                    yield InterruptEvent(
+                        thread_id=turn.thread_id, payload=dict(interrupts[0].value)
+                    )
+                    return
+                snapshot = await self._graph.aget_state(turn.config)
+                response = await self._complete_turn(
+                    identity, turn.thread_id, dict(snapshot.values), None, "api"
+                )
+                yield FinalEvent(response=response)
+            except ServiceError as exc:
+                yield ErrorEvent(code=exc.code, message=exc.message)
+            except Exception:
+                logger.exception("streaming turn failed")
+                yield ErrorEvent(code="INTERNAL_ERROR", message="internal error")
+
+    async def resume(
+        self, identity: Identity, thread_id: str, decision: ResumeRequest
+    ) -> QueryResponse:
+        config = thread_config(identity, thread_id)
+        async with self._lock_for(identity, thread_id):
+            snapshot = await self._graph.aget_state(config)
+            if snapshot.created_at is None:
+                raise ThreadNotFoundError("thread not found")
+            if snapshot.next != (APPROVAL_NODE,):
+                raise ThreadNotAwaitingApprovalError("thread is not awaiting approval")
+            edited = redact_pii(decision.edited_question).text if decision.edited_question else None
+            values = await self._run(
+                Command(resume={"approved": decision.approved, "edited_question": edited}),
+                config,
+                identity,
+                thread_id=thread_id,
+            )
+            return await self._complete_turn(
+                identity, thread_id, values, values.get(INTERRUPT_KEY), "api"
+            )
+
+    async def rewind(
+        self, identity: Identity, thread_id: str, request: RewindRequest
+    ) -> QueryResponse:
+        config = thread_config(identity, thread_id)
+        checkpoint_config = thread_config(identity, thread_id, checkpoint_id=request.checkpoint_id)
+        alias = self._validate_alias(None)
+        async with self._lock_for(identity, thread_id):
+            head = await self._graph.aget_state(config)
+            if head.created_at is None:
+                raise ThreadNotFoundError("thread not found")
+            if head.next == (APPROVAL_NODE,):
+                raise ThreadAwaitingApprovalError("thread is awaiting approval; resume it first")
+            checkpoint = await self._graph.aget_state(checkpoint_config)
+            if checkpoint.created_at is None:
+                raise NotFoundError("checkpoint not found")
+
+            if request.question is None:  # replay: nodes after the checkpoint re-execute
+                if not checkpoint.next:
+                    raise ConflictError("checkpoint is terminal; nothing to replay")
+                run_config = checkpoint_config
+            else:  # fork: new turn on the history as of the checkpoint, continuing at retrieve
+                turn_input = self._turn_input(
+                    question=request.question, alias=alias, skill=None, origin="api"
+                )
+                forked = await self._graph.aupdate_state(
+                    checkpoint_config, turn_input, as_node=COMPACT_NODE
+                )
+                run_config = thread_config(
+                    identity, thread_id, checkpoint_id=checkpoint_id_of(forked)
+                )
+            values = await self._run(None, run_config, identity, thread_id=thread_id)
+            if request.question is None:
+                # A replay yields a NEW answer under the checkpointed turn id. Traces are
+                # first-write-wins by trace_id, so give the replay its own id: feedback must
+                # join to the answer the user actually saw.
+                values = {**values, "turn_id": new_trace_id()}
+            return await self._complete_turn(
+                identity, thread_id, values, values.get(INTERRUPT_KEY), "api"
+            )
+
+    async def list_checkpoints(self, identity: Identity, thread_id: str) -> CheckpointListResponse:
+        config = thread_config(identity, thread_id)
+        head = await self._graph.aget_state(config)
+        if head.created_at is None:
+            raise ThreadNotFoundError("thread not found")
+        summaries: list[CheckpointSummary] = []
+        async for snapshot in self._graph.aget_state_history(config, limit=MAX_LISTED_CHECKPOINTS):
+            values = snapshot.values or {}
+            step = (snapshot.metadata or {}).get("step")
+            summaries.append(
+                CheckpointSummary(
+                    checkpoint_id=checkpoint_id_of(snapshot.config) or "",
+                    parent_checkpoint_id=checkpoint_id_of(snapshot.parent_config),
+                    created_at=snapshot.created_at,
+                    step=step if isinstance(step, int) else None,
+                    next_nodes=list(snapshot.next),
+                    question=values.get("question") or None,
+                    status=values.get("status"),
+                )
+            )
+        return CheckpointListResponse(thread_id=thread_id, checkpoints=summaries)
+
+    async def retrieve_only(
+        self, identity: Identity, question: str, *, top_k: int | None = None
+    ) -> list[RetrievedChunk]:
+        redacted = redact_pii(question).text
+        return await retrieve_chunks(
+            self._deps,
+            identity,
+            redacted,
+            top_k=top_k or self._deps.settings.retrieval_top_k,
+        )

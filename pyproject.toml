@@ -1,0 +1,51 @@
+[project]
+name = "rag-harness-service"
+version = "0.1.0"
+description = "Multi-tenant RAG service: FastAPI + LangGraph, alias-based model gateway for AWS commercial and GovCloud Bedrock (FIPS)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.43",
+    "fastapi>=0.115",
+    "httpx>=0.28",
+    "langchain-aws>=1.10",
+    "langchain-core>=1.8,<2",
+    "langchain-openai>=1.0",
+    "langchain-text-splitters>=1.0",
+    "langgraph>=1.2.25,<1.3",
+    "numpy>=2.1",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.6",
+    "pyjwt>=2.10",
+    "pypdf>=5",
+    "python-multipart>=0.0.18",
+    "pyyaml>=6",
+    "uvicorn[standard]>=0.32",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=1.0",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC"]

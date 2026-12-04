@@ -1,0 +1,252 @@
+"""Graph nodes. Each factory closes over HarnessDeps; per-invocation data comes from
+`runtime.context` (never checkpointed) and from state.
+
+No `from __future__ import annotations` here: LangGraph reads node signatures at runtime
+(it injects `runtime` by its `Runtime[...]` annotation).
+
+Rules enforced here:
+- Only `synthesize` and `compact_history` call a chat model; neither contains `interrupt()`.
+- `approval` is the only node with `interrupt()` and it is outside any try block.
+- The synthesize node appends the model-RETURNED AIMessage (same id as the streamed chunks) so
+  streaming never emits the answer twice.
+"""
+
+import logging
+from collections.abc import Mapping
+from typing import Any, Final
+
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+from langgraph.runtime import Runtime
+from langgraph.types import interrupt
+
+from rag_harness_service.core.exceptions import ConfigurationError, ServiceError, UpstreamModelError
+from rag_harness_service.core.safety import verify_citations
+from rag_harness_service.harness.context import HarnessContext, HarnessDeps
+from rag_harness_service.harness.memory.compaction import (
+    count_units,
+    split_for_compaction,
+    summarize_messages,
+)
+from rag_harness_service.harness.prompting import (
+    build_synthesis_messages,
+    message_text,
+    prompt_version,
+)
+from rag_harness_service.harness.retrieval import retrieve_chunks
+from rag_harness_service.harness.state import (
+    INSUFFICIENT_CONTEXT_ANSWER,
+    ApprovalCandidate,
+    ApprovalPayload,
+    HarnessState,
+)
+from rag_harness_service.models.domain import ExecutionMode, RetrievedChunk, TurnStatus
+
+logger = logging.getLogger(__name__)
+
+NOSTREAM_TAG: Final = "nostream"
+SNIPPET_CHARS: Final = 200
+
+
+def require_context(runtime: Runtime[HarnessContext]) -> HarnessContext:
+    """Context is not checkpointed: every ainvoke/astream/resume must pass it."""
+    if runtime.context is None:
+        raise ConfigurationError("graph invoked without a HarnessContext")
+    return runtime.context
+
+
+def with_mode(state: HarnessState, *modes: ExecutionMode) -> list[str]:
+    """Read-modify-write of the per-turn mode list (safe: the graph is strictly sequential)."""
+    current = list(state["execution_modes"])
+    for mode in modes:
+        if mode.value not in current:
+            current.append(mode.value)
+    return current
+
+
+def retrieval_confidence(chunks: list[RetrievedChunk]) -> float:
+    return max((chunk["score"] for chunk in chunks), default=0.0)
+
+
+def build_approval_payload(state: HarnessState, threshold: float) -> ApprovalPayload:
+    """Pure: it re-runs on resume, which is harmless."""
+    candidates = [
+        ApprovalCandidate(
+            doc_id=chunk["doc_id"],
+            chunk_id=chunk["chunk_id"],
+            score=chunk["score"],
+            snippet=chunk["text"][:SNIPPET_CHARS],
+        )
+        for chunk in state["retrieved"]
+    ]
+    return ApprovalPayload(
+        kind="low_confidence_review",
+        question=state["effective_question"],
+        confidence=state["confidence"],
+        threshold=threshold,
+        candidates=candidates,
+    )
+
+
+def make_compact_node(deps: HarnessDeps):
+    async def compact_history(
+        state: HarnessState, runtime: Runtime[HarnessContext]
+    ) -> dict[str, Any]:
+        ctx = require_context(runtime)
+        messages = state.get("messages", [])
+        if not ctx.compaction_enabled:
+            return {}
+        if count_units(messages) < deps.settings.compaction_trigger_pairs:
+            return {}
+        to_summarize, _ = split_for_compaction(messages, deps.settings.compaction_keep_pairs)
+        if not to_summarize:
+            return {}
+
+        alias = deps.settings.chat_alias_fast
+        try:
+            model = deps.models.chat(alias, temperature=0.0).with_config(tags=[NOSTREAM_TAG])
+            breaker = deps.breakers.get(f"chat:{alias}")
+            summary = await breaker.call(
+                lambda: summarize_messages(
+                    model, previous_summary=state.get("summary"), to_summarize=to_summarize
+                )
+            )
+        except Exception:  # compaction is an optimisation: never fail the turn because of it
+            logger.warning("history compaction skipped", exc_info=True)
+            return {}
+        if not summary:  # an empty summary would silently drop history
+            logger.warning("history compaction skipped: empty summary")
+            return {}
+        return {
+            "messages": [RemoveMessage(id=m.id) for m in to_summarize if m.id],
+            "summary": summary,
+            "execution_modes": with_mode(state, ExecutionMode.HISTORY_COMPACTED),
+        }
+
+    return compact_history
+
+
+def make_retrieve_node(deps: HarnessDeps):
+    async def retrieve(state: HarnessState, runtime: Runtime[HarnessContext]) -> dict[str, Any]:
+        ctx = require_context(runtime)
+        chunks = await retrieve_chunks(
+            deps, ctx.identity, state["effective_question"], top_k=ctx.top_k
+        )
+        confidence = retrieval_confidence(chunks)
+        # Empty retrieval never asks a human to review nothing: it goes straight to synthesize.
+        needs_review = bool(
+            ctx.hitl_enabled
+            and chunks
+            and not state["hitl_reviewed"]
+            and confidence < ctx.hitl_min_confidence
+        )
+        mode = ExecutionMode.RETRIEVAL if chunks else ExecutionMode.RETRIEVAL_EMPTY
+        return {
+            "retrieved": chunks,
+            "confidence": confidence,
+            "needs_review": needs_review,
+            "retrieval_attempts": state["retrieval_attempts"] + 1,
+            "execution_modes": with_mode(state, mode),
+        }
+
+    return retrieve
+
+
+def make_approval_node():
+    async def approval(state: HarnessState, runtime: Runtime[HarnessContext]) -> dict[str, Any]:
+        ctx = require_context(runtime)
+        payload = build_approval_payload(state, ctx.hitl_min_confidence)
+        # interrupt() works by raising: it must stay OUTSIDE any try block. On resume this node
+        # re-runs from its first line; everything above is pure.
+        decision = interrupt(payload)
+
+        approved = isinstance(decision, Mapping) and decision.get("approved") is True
+        if not approved:
+            return {
+                "status": TurnStatus.DECLINED.value,
+                "answer": None,
+                "needs_review": False,
+                "hitl_reviewed": True,
+                "execution_modes": with_mode(
+                    state, ExecutionMode.HITL_REVIEW, ExecutionMode.HITL_DECLINED
+                ),
+            }
+
+        update: dict[str, Any] = {
+            "needs_review": False,
+            "hitl_reviewed": True,
+            "execution_modes": with_mode(state, ExecutionMode.HITL_REVIEW),
+        }
+        edited = decision.get("edited_question")  # the service already redacted it
+        if isinstance(edited, str) and edited.strip() and edited != state["effective_question"]:
+            update["effective_question"] = edited
+            update["execution_modes"] = with_mode(
+                state, ExecutionMode.HITL_REVIEW, ExecutionMode.HITL_EDITED_QUESTION
+            )
+        return update
+
+    return approval
+
+
+def make_synthesize_node(deps: HarnessDeps):
+    async def synthesize(state: HarnessState, runtime: Runtime[HarnessContext]) -> dict[str, Any]:
+        require_context(runtime)
+        question = state["effective_question"]
+        chunks = state["retrieved"]
+        version = prompt_version()
+        skill = deps.skills.load(state["skill"]) if state["skill"] else None
+        skill_version = skill.version if skill else None
+
+        if not chunks:
+            answer_message = AIMessage(content=INSUFFICIENT_CONTEXT_ANSWER)
+            return {
+                "messages": [HumanMessage(content=question), answer_message],
+                "answer": INSUFFICIENT_CONTEXT_ANSWER,
+                "status": TurnStatus.ANSWERED.value,
+                "cited_doc_ids": [],
+                "unknown_citations": [],
+                "citations_verified": True,
+                "prompt_version": version,
+                "skill_version": skill_version,
+                "execution_modes": with_mode(state, ExecutionMode.INSUFFICIENT_CONTEXT),
+            }
+
+        prompt = build_synthesis_messages(
+            question=question,
+            chunks=chunks,
+            history=state.get("messages", []),
+            skill=skill,
+            summary=state.get("summary"),
+        )
+        alias = state["model_alias"]
+        try:
+            model = deps.models.chat(alias, temperature=0.0)
+            breaker = deps.breakers.get(f"chat:{alias}")
+            response = await breaker.call(lambda: model.ainvoke(prompt))
+        except ServiceError:  # includes CircuitOpenError and unknown-alias errors
+            raise
+        except Exception as exc:
+            logger.error("synthesis model call failed", exc_info=True)
+            raise UpstreamModelError(
+                f"model call failed: {type(exc).__name__}", details={"alias": alias}
+            ) from exc
+
+        # Append the object the model returned: its id matches the streamed chunks, so the
+        # messages-mode node-output emission is deduplicated instead of repeating the answer.
+        answer_message = (
+            response if isinstance(response, AIMessage) else AIMessage(content=response.content)
+        )
+        answer = message_text(answer_message)
+        check = verify_citations(answer, {chunk["doc_id"] for chunk in chunks})
+        return {
+            "messages": [HumanMessage(content=question), answer_message],
+            "answer": answer,
+            "status": TurnStatus.ANSWERED.value,
+            "cited_doc_ids": list(check.cited_doc_ids),
+            "unknown_citations": list(check.unknown_citations),
+            "citations_verified": check.verified,
+            "prompt_version": version,
+            "skill_version": skill_version,
+            "execution_modes": with_mode(state, ExecutionMode.SYNTHESIS),
+        }
+
+    return synthesize

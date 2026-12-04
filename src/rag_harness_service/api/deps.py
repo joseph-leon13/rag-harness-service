@@ -1,0 +1,73 @@
+"""Request dependencies: the single place a bearer token becomes an Identity.
+
+No header other than Authorization is consulted for identity. Tenant and clearance come only
+from the verified token claims.
+"""
+
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from rag_harness_service.core.config import Settings
+from rag_harness_service.core.exceptions import AuthenticationError, AuthorizationError
+from rag_harness_service.core.flags import FeatureFlags
+from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.services.contracts import RagServiceProtocol
+from rag_harness_service.services.eval import EvalService
+from rag_harness_service.services.feedback import FeedbackService
+from rag_harness_service.services.ingestion import IngestionService
+
+if TYPE_CHECKING:  # container imports the router, which imports this module
+    from rag_harness_service.container import Container
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_container(request: Request) -> "Container":
+    return request.app.state.container
+
+
+def get_settings_dep(request: Request) -> Settings:
+    return get_container(request).settings
+
+
+def get_flags(request: Request) -> FeatureFlags:
+    return get_container(request).flags
+
+
+def get_ingestion(request: Request) -> IngestionService:
+    return get_container(request).ingestion
+
+
+def get_feedback_service(request: Request) -> FeedbackService:
+    return get_container(request).feedback_service
+
+
+def get_rag(request: Request) -> RagServiceProtocol:
+    return request.app.state.rag
+
+
+def get_eval_service(request: Request) -> EvalService:
+    return request.app.state.eval_service
+
+
+async def get_identity(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> Identity:
+    if credentials is None or not credentials.credentials:
+        raise AuthenticationError("missing bearer token")
+    return await get_container(request).identity_provider.authenticate(credentials.credentials)
+
+
+async def require_admin(
+    request: Request, identity: Annotated[Identity, Depends(get_identity)]
+) -> Identity:
+    if not identity.has_role(get_container(request).settings.admin_role):
+        raise AuthorizationError("admin role required")
+    return identity
+
+
+CurrentIdentity = Annotated[Identity, Depends(get_identity)]
+AdminIdentity = Annotated[Identity, Depends(require_admin)]

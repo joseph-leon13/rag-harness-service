@@ -1,0 +1,101 @@
+"""Graph state. THREAD fields persist across turns; PER-TURN fields are reset by new_turn_input()
+on every turn and have NO reducers (overwrite). Adding a field without classifying it fails
+tests/harness/test_harness_state_fields.py."""
+
+import copy
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
+from typing import Annotated, Any, Final, Literal, NotRequired, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+
+from rag_harness_service.models.domain import RetrievedChunk, TurnStatus
+
+INSUFFICIENT_CONTEXT_ANSWER: Final = "Insufficient context in indexed documents."
+
+
+class ApprovalCandidate(TypedDict):
+    doc_id: str
+    chunk_id: str
+    score: float
+    snippet: str  # <= 200 chars, redacted
+
+
+class ApprovalPayload(TypedDict):
+    kind: Literal["low_confidence_review"]
+    question: str
+    confidence: float
+    threshold: float
+    candidates: list[ApprovalCandidate]
+
+
+class HarnessState(TypedDict):
+    # ---- thread-scoped ----
+    messages: Annotated[list[AnyMessage], add_messages]  # only complete human/AI pairs
+    summary: NotRequired[str]  # rolling compaction summary
+    # ---- per-turn ----
+    turn_id: str  # == trace_id
+    question: str  # redacted
+    effective_question: str  # after HITL edit (redacted)
+    skill: str | None
+    skill_version: str | None
+    model_alias: str
+    prompt_version: str
+    retrieved: list[RetrievedChunk]
+    confidence: float
+    retrieval_attempts: int
+    needs_review: bool
+    hitl_reviewed: bool
+    status: str  # TurnStatus value
+    answer: str | None
+    cited_doc_ids: list[str]
+    unknown_citations: list[str]
+    citations_verified: bool
+    execution_modes: list[str]
+
+
+THREAD_SCOPED_FIELDS: Final = frozenset({"messages", "summary"})
+PER_TURN_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
+    {
+        "turn_id": "",
+        "question": "",
+        "effective_question": "",
+        "skill": None,
+        "skill_version": None,
+        "model_alias": "",
+        "prompt_version": "",
+        "retrieved": [],
+        "confidence": 0.0,
+        "retrieval_attempts": 0,
+        "needs_review": False,
+        "hitl_reviewed": False,
+        "status": TurnStatus.RUNNING.value,
+        "answer": None,
+        "cited_doc_ids": [],
+        "unknown_citations": [],
+        "citations_verified": False,
+        "execution_modes": [],
+    }
+)
+
+
+def new_turn_input(
+    *,
+    turn_id: str,
+    question: str,
+    model_alias: str,
+    skill: str | None = None,
+    execution_modes: Iterable[str] = (),
+) -> dict[str, Any]:
+    """The ONLY way a turn starts (query and rewind-fork). Never includes thread fields."""
+    state = copy.deepcopy(dict(PER_TURN_DEFAULTS))
+    state.update(
+        turn_id=turn_id,
+        question=question,
+        effective_question=question,
+        model_alias=model_alias,
+        skill=skill,
+        execution_modes=list(execution_modes),
+    )
+    return state

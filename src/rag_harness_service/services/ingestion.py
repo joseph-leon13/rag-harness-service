@@ -1,0 +1,248 @@
+"""Asynchronous ingestion: submit validates synchronously, then a tracked task does the work."""
+
+import asyncio
+import hashlib
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from rag_harness_service.core.config import Settings
+from rag_harness_service.core.exceptions import (
+    ClearanceExceededError,
+    ConflictError,
+    DeclassificationForbiddenError,
+    IngestionError,
+    InvalidRequestError,
+    JobNotFoundError,
+    PayloadTooLargeError,
+    ServiceError,
+)
+from rag_harness_service.core.resilience import BreakerRegistry
+from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.gateway.types import ModelKind, ModelProvider
+from rag_harness_service.models.domain import DOC_ID_RE, ChunkRecord, IngestJob, JobStatus
+from rag_harness_service.pipelines.ingestion.chunking import chunk_text
+from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
+from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
+from rag_harness_service.repositories.base import JobRepository, VectorRepository
+
+logger = logging.getLogger(__name__)
+
+MAX_ERROR_LENGTH = 500
+
+
+def content_doc_id(content: bytes) -> str:
+    """Default doc_id: a content hash, never the filename."""
+    return hashlib.sha256(content).hexdigest()[:32]
+
+
+def _public_error(exc: Exception) -> str:
+    """Job errors are client-visible: only our typed errors keep their text; others are generic."""
+    if isinstance(exc, ServiceError):
+        return f"{exc.code}: {exc}"[:MAX_ERROR_LENGTH]
+    return f"ingestion failed ({type(exc).__name__})"[:MAX_ERROR_LENGTH]
+
+
+class IngestionService:
+    def _check_replace_allowed(
+        self,
+        identity: Identity,
+        existing: Classification | None,
+        new: Classification,
+    ) -> None:
+        """Replace policy for an existing (tenant, doc_id); sync to run under the repo lock."""
+        if existing is None:
+            return
+        if not identity.can_access(existing):
+            # Never reveal the existing classification (or even that it is restricted).
+            raise ConflictError("doc_id is not available")
+        if new.rank < existing.rank and not identity.has_role(self._settings.admin_role):
+            raise DeclassificationForbiddenError(
+                "lowering the classification of an existing document requires the admin role"
+            )
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        vectors: VectorRepository,
+        jobs: JobRepository,
+        models: ModelProvider,
+        breakers: BreakerRegistry,
+    ) -> None:
+        self._settings = settings
+        self._vectors = vectors
+        self._jobs = jobs
+        self._models = models
+        self._breakers = breakers
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._jobs_by_task: dict[asyncio.Task[None], IngestJob] = {}
+
+    async def submit(
+        self,
+        identity: Identity,
+        *,
+        filename: str,
+        content: bytes,
+        classification: Classification,
+        doc_id: str | None = None,
+        content_type: str | None = None,
+    ) -> IngestJob:
+        if len(content) > self._settings.max_upload_bytes:
+            raise PayloadTooLargeError(
+                "upload exceeds the size limit",
+                details={"max_bytes": self._settings.max_upload_bytes},
+            )
+        check_suffix(filename)
+        if not identity.can_access(classification):
+            raise ClearanceExceededError(
+                "classification exceeds the caller's clearance",
+                details={"classification": classification.value},
+            )
+        resolved_doc_id = doc_id if doc_id is not None else content_doc_id(content)
+        if not DOC_ID_RE.fullmatch(resolved_doc_id):
+            raise InvalidRequestError("doc_id must match [A-Za-z0-9._-]{1,128}")
+        # Fast 4xx for the common case; the atomic guard in _ingest closes the race.
+        self._check_replace_allowed(
+            identity,
+            await self._vectors.get_document_classification(identity.tenant_id, resolved_doc_id),
+            classification,
+        )
+        # Fail fast (422) on a misconfigured embedding alias instead of on the job.
+        embedding_model = self._models.resolve(
+            self._settings.embedding_alias, ModelKind.EMBEDDING
+        ).model_id
+
+        now = datetime.now(UTC)
+        job = IngestJob(
+            job_id=uuid.uuid4().hex,
+            tenant_id=identity.tenant_id,
+            user_id=identity.user_id,
+            doc_id=resolved_doc_id,
+            source_name=filename,
+            classification=classification,
+            status=JobStatus.QUEUED,
+            created_at=now,
+            updated_at=now,
+        )
+        await self._jobs.create(job)
+        task = asyncio.create_task(
+            self._run(identity, job, content, content_type, embedding_model),
+            name=f"ingest-{job.job_id}",
+        )
+        self._tasks.add(task)
+        self._jobs_by_task[task] = job
+        task.add_done_callback(self._forget_task)
+        return job
+
+    def _forget_task(self, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        self._jobs_by_task.pop(task, None)
+
+    async def get_job(self, identity: Identity, job_id: str) -> IngestJob:
+        job = await self._jobs.get(identity.tenant_id, job_id)
+        if job is None:
+            raise JobNotFoundError("job not found", details={"job_id": job_id})
+        return job
+
+    async def wait_idle(self) -> None:
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """Cancel pending work; each cancelled job is recorded as failed by _run."""
+        tasks = list(self._tasks)
+        pending_jobs = [self._jobs_by_task[task] for task in tasks if task in self._jobs_by_task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A task cancelled before its first step never ran _run; close its job out here.
+        for job in pending_jobs:
+            current = await self._jobs.get(job.tenant_id, job.job_id)
+            if current and current.status in (JobStatus.QUEUED, JobStatus.RUNNING):
+                await self._mark_failed(
+                    current, "CancelledError: ingestion cancelled during shutdown"
+                )
+
+    async def _run(
+        self,
+        identity: Identity,
+        job: IngestJob,
+        content: bytes,
+        content_type: str | None,
+        embedding_model: str,
+    ) -> None:
+        try:
+            await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
+            chunk_count = await self._ingest(identity, job, content, content_type, embedding_model)
+            await self._jobs.update(
+                job.tenant_id, job.job_id, status=JobStatus.COMPLETED, chunk_count=chunk_count
+            )
+        except asyncio.CancelledError:
+            await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
+            raise
+        except Exception as exc:
+            logger.exception("ingest job %s failed", job.job_id)
+            await self._mark_failed(job, _public_error(exc))
+
+    async def _ingest(
+        self,
+        identity: Identity,
+        job: IngestJob,
+        content: bytes,
+        content_type: str | None,
+        embedding_model: str,
+    ) -> int:
+        settings = self._settings
+        parsed = await asyncio.to_thread(
+            parse_bytes, content, filename=job.source_name, content_type=content_type
+        )
+        if not parsed.text.strip():
+            raise IngestionError("no text could be extracted from the document")
+        texts = await asyncio.to_thread(
+            chunk_text,
+            parsed.text,
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+        )
+        if not texts:
+            raise IngestionError("document produced no chunks")
+        alias = settings.embedding_alias
+        vectors = await embed_in_batches(
+            self._models.embeddings(alias),
+            texts,
+            batch_size=settings.embed_batch_size,
+            concurrency=settings.embed_concurrency,
+            breaker=self._breakers.get(f"embed:{alias}"),
+        )
+        records = [
+            ChunkRecord(
+                tenant_id=job.tenant_id,
+                doc_id=job.doc_id,
+                chunk_id=f"{job.doc_id}#{index:05d}",
+                text=text,
+                embedding=tuple(float(value) for value in vector),
+                classification=job.classification,
+                metadata={
+                    **parsed.metadata,
+                    "source_name": job.source_name,
+                    "chunk_index": str(index),
+                    "embedding_model": embedding_model,
+                },
+            )
+            for index, (text, vector) in enumerate(zip(texts, vectors, strict=True))
+        ]
+        return await self._vectors.upsert_document(
+            job.tenant_id,
+            job.doc_id,
+            records,
+            guard=lambda existing: self._check_replace_allowed(
+                identity, existing, job.classification
+            ),
+        )
+
+    async def _mark_failed(self, job: IngestJob, error: str) -> None:
+        try:
+            await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.FAILED, error=error)
+        except Exception:
+            logger.exception("could not record failure of ingest job %s", job.job_id)
