@@ -21,6 +21,8 @@ from langgraph.types import interrupt
 
 from rag_harness_service.core.exceptions import ConfigurationError, ServiceError, UpstreamModelError
 from rag_harness_service.core.safety import verify_citations
+from rag_harness_service.core.text import find_nul, strip_nul_deep
+from rag_harness_service.gateway.types import ModelKind
 from rag_harness_service.harness.context import HarnessContext, HarnessDeps
 from rag_harness_service.harness.memory.compaction import (
     count_units,
@@ -32,7 +34,7 @@ from rag_harness_service.harness.prompting import (
     message_text,
     prompt_version,
 )
-from rag_harness_service.harness.retrieval import retrieve_chunks
+from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
 from rag_harness_service.harness.state import (
     INSUFFICIENT_CONTEXT_ANSWER,
     ApprovalCandidate,
@@ -128,9 +130,10 @@ def make_compact_node(deps: HarnessDeps):
 def make_retrieve_node(deps: HarnessDeps):
     async def retrieve(state: HarnessState, runtime: Runtime[HarnessContext]) -> dict[str, Any]:
         ctx = require_context(runtime)
-        chunks = await retrieve_chunks(
+        result = await retrieve_with_diagnostics(
             deps, ctx.identity, state["effective_question"], top_k=ctx.top_k
         )
+        chunks = result.chunks
         confidence = retrieval_confidence(chunks)
         # Empty retrieval never asks a human to review nothing: it goes straight to synthesize.
         needs_review = bool(
@@ -139,13 +142,23 @@ def make_retrieve_node(deps: HarnessDeps):
             and not state["hitl_reviewed"]
             and confidence < ctx.hitl_min_confidence
         )
-        mode = ExecutionMode.RETRIEVAL if chunks else ExecutionMode.RETRIEVAL_EMPTY
+        modes = [ExecutionMode.RETRIEVAL if chunks else ExecutionMode.RETRIEVAL_EMPTY]
+        if result.stale_embedding_chunks > 0:
+            # Documents the caller can read exist but were embedded with another model/dimension.
+            modes.append(ExecutionMode.RETRIEVAL_STALE_EMBEDDINGS)
+            logger.warning(
+                "retrieval found nothing but %d readable chunk(s) use another embedding "
+                "model/dimension (tenant=%s, model=%s); re-ingest to refresh them",
+                result.stale_embedding_chunks,
+                ctx.identity.tenant_id,
+                deps.models.resolve(deps.settings.embedding_alias, ModelKind.EMBEDDING).model_id,
+            )
         return {
             "retrieved": chunks,
             "confidence": confidence,
             "needs_review": needs_review,
             "retrieval_attempts": state["retrieval_attempts"] + 1,
-            "execution_modes": with_mode(state, mode),
+            "execution_modes": with_mode(state, *modes),
         }
 
     return retrieve
@@ -235,6 +248,14 @@ def make_synthesize_node(deps: HarnessDeps):
         answer_message = (
             response if isinstance(response, AIMessage) else AIMessage(content=response.content)
         )
+        # Model output reaches the checkpoint (jsonb) and the trace: never with a NUL in it.
+        cleaned = {
+            name: strip_nul_deep(getattr(answer_message, name))
+            for name in ("content", "additional_kwargs", "response_metadata")
+            if find_nul(getattr(answer_message, name)) is not None
+        }
+        if cleaned:
+            answer_message = answer_message.model_copy(update=cleaned)
         answer = message_text(answer_message)
         check = verify_citations(answer, {chunk["doc_id"] for chunk in chunks})
         return {

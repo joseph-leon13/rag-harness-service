@@ -12,6 +12,7 @@ from rag_harness_service.api.deps import (
 )
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.flags import FeatureFlags
+from rag_harness_service.core.text import StorableText
 from rag_harness_service.schemas.common import FlagsResponse, FlagUpdateRequest
 
 router = APIRouter(prefix="/flags", tags=["flags"], dependencies=[Depends(get_identity)])
@@ -24,7 +25,7 @@ async def list_flags(flags: Annotated[FeatureFlags, Depends(get_flags)]) -> Flag
 
 @router.put("/{name}")
 async def set_flag(
-    name: str,
+    name: StorableText,
     body: FlagUpdateRequest,
     identity: AdminIdentity,
     flags: Annotated[FeatureFlags, Depends(get_flags)],

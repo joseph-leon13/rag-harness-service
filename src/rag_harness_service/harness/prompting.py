@@ -14,6 +14,7 @@ from typing import Final
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from rag_harness_service.core.safety import wrap_untrusted_context
+from rag_harness_service.core.text import strip_nul
 from rag_harness_service.harness.context import Skill
 from rag_harness_service.models.domain import RetrievedChunk
 
@@ -34,17 +35,18 @@ def prompt_version(name: str = SYNTHESIZE_PROMPT) -> str:
 
 
 def message_text(message: BaseMessage) -> str:
-    """Plain text of a message. Bedrock Converse chunks carry `[{"type": "text", "text": ...}]`."""
+    """Plain text of a message, NUL-free (model output is persisted and checkpointed; Postgres
+    cannot hold U+0000). Bedrock Converse chunks carry `[{"type": "text", "text": ...}]`."""
     content = message.content
     if isinstance(content, str):
-        return content
+        return strip_nul(content)
     parts: list[str] = []
     for block in content:
         if isinstance(block, str):
             parts.append(block)
         elif isinstance(block, dict) and block.get("type", "text") == "text":
             parts.append(str(block.get("text", "")))
-    return "".join(parts)
+    return strip_nul("".join(parts))
 
 
 def build_system_message(*, skill: Skill | None, summary: str | None) -> SystemMessage:

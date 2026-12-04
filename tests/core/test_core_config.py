@@ -17,7 +17,8 @@ def test_non_dev_refuses_missing_weak_or_short_secret(environment, secret):
 
 @pytest.mark.parametrize("environment", ["staging", "production"])
 def test_non_dev_accepts_32_char_secret(environment):
-    assert build(environment=environment, jwt_secret="k" * 32).environment == environment
+    settings = build(environment=environment, jwt_secret="k" * 32, allow_ephemeral_storage=True)
+    assert settings.environment == environment
 
 
 def test_development_allows_empty_secret():

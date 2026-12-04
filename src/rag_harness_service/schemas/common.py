@@ -24,6 +24,10 @@ class FlagsResponse(BaseModel):
     flags: dict[str, bool]
 
 
+class ReadyResponse(BaseModel):
+    status: Literal["ready"] = "ready"
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     environment: str

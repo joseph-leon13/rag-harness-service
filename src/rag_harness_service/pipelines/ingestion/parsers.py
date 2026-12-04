@@ -16,6 +16,7 @@ from rag_harness_service.core.exceptions import (
     ParserUnavailableError,
     UnsupportedMediaTypeError,
 )
+from rag_harness_service.core.text import strip_nul
 
 ALLOWED_SUFFIXES: Final = frozenset({".txt", ".md", ".csv", ".json", ".pdf"})
 
@@ -56,7 +57,7 @@ def _parse_pdf(data: bytes) -> tuple[str, dict[str, str]]:
             raise IngestionError("encrypted PDFs are not supported")
         pages = [page.extract_text() or "" for page in reader.pages]
     except PyPdfError as exc:
-        raise IngestionError(f"unreadable PDF: {exc}") from exc
+        raise IngestionError(f"unreadable PDF: {strip_nul(str(exc))}") from exc
     return "\n\n".join(pages), {"pages": str(len(pages))}
 
 
@@ -80,11 +81,14 @@ def parse_bytes(data: bytes, *, filename: str, content_type: str | None) -> Pars
         text, media_type = _decode(data), "text/markdown" if suffix == ".md" else "text/plain"
     if content_type:
         metadata["declared_content_type"] = content_type
+    # The chokepoint for NUL (U+0000): Postgres text/jsonb cannot hold it, yet valid UTF-8 and a
+    # PDF's extracted text can carry it. Everything leaving the parser is stripped, so such a
+    # document stays ingestible on both backends.
     return ParsedDocument(
-        text=text,
-        source_name=posixpath.basename(filename.replace("\\", "/")),
+        text=strip_nul(text),
+        source_name=strip_nul(posixpath.basename(filename.replace("\\", "/"))),
         media_type=media_type,
-        metadata=metadata,
+        metadata={strip_nul(key): strip_nul(value) for key, value in metadata.items()},
     )
 
 

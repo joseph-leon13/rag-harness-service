@@ -9,8 +9,6 @@ from datetime import UTC, datetime
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import (
     ClearanceExceededError,
-    ConflictError,
-    DeclassificationForbiddenError,
     IngestionError,
     InvalidRequestError,
     JobNotFoundError,
@@ -19,12 +17,20 @@ from rag_harness_service.core.exceptions import (
 )
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.core.text import NUL, strip_nul
 from rag_harness_service.gateway.types import ModelKind, ModelProvider
-from rag_harness_service.models.domain import DOC_ID_RE, ChunkRecord, IngestJob, JobStatus
+from rag_harness_service.models.domain import (
+    DOC_ID_RE,
+    ChunkRecord,
+    DocumentInfo,
+    IngestJob,
+    JobStatus,
+)
 from rag_harness_service.pipelines.ingestion.chunking import chunk_text
 from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
 from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
 from rag_harness_service.repositories.base import JobRepository, VectorRepository
+from rag_harness_service.services import document_policy
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +45,7 @@ def content_doc_id(content: bytes) -> str:
 def _public_error(exc: Exception) -> str:
     """Job errors are client-visible: only our typed errors keep their text; others are generic."""
     if isinstance(exc, ServiceError):
-        return f"{exc.code}: {exc}"[:MAX_ERROR_LENGTH]
+        return strip_nul(f"{exc.code}: {exc}")[:MAX_ERROR_LENGTH]
     return f"ingestion failed ({type(exc).__name__})"[:MAX_ERROR_LENGTH]
 
 
@@ -47,19 +53,11 @@ class IngestionService:
     def _check_replace_allowed(
         self,
         identity: Identity,
-        existing: Classification | None,
+        existing: DocumentInfo | None,
         new: Classification,
     ) -> None:
         """Replace policy for an existing (tenant, doc_id); sync to run under the repo lock."""
-        if existing is None:
-            return
-        if not identity.can_access(existing):
-            # Never reveal the existing classification (or even that it is restricted).
-            raise ConflictError("doc_id is not available")
-        if new.rank < existing.rank and not identity.has_role(self._settings.admin_role):
-            raise DeclassificationForbiddenError(
-                "lowering the classification of an existing document requires the admin role"
-            )
+        document_policy.check_replace(identity, existing, new, admin_role=self._settings.admin_role)
 
     def __init__(
         self,
@@ -77,6 +75,7 @@ class IngestionService:
         self._breakers = breakers
         self._tasks: set[asyncio.Task[None]] = set()
         self._jobs_by_task: dict[asyncio.Task[None], IngestJob] = {}
+        self._slots = asyncio.Semaphore(settings.ingest_max_concurrent_jobs)
 
     async def submit(
         self,
@@ -93,6 +92,8 @@ class IngestionService:
                 "upload exceeds the size limit",
                 details={"max_bytes": self._settings.max_upload_bytes},
             )
+        if NUL in filename:  # also checked at the repository; fail as a 422 before any work
+            raise InvalidRequestError("filename must not contain the NUL character (U+0000)")
         check_suffix(filename)
         if not identity.can_access(classification):
             raise ClearanceExceededError(
@@ -105,7 +106,7 @@ class IngestionService:
         # Fast 4xx for the common case; the atomic guard in _ingest closes the race.
         self._check_replace_allowed(
             identity,
-            await self._vectors.get_document_classification(identity.tenant_id, resolved_doc_id),
+            await self._vectors.get_document(identity.tenant_id, resolved_doc_id),
             classification,
         )
         # Fail fast (422) on a misconfigured embedding alias instead of on the job.
@@ -125,7 +126,9 @@ class IngestionService:
             created_at=now,
             updated_at=now,
         )
-        await self._jobs.create(job)
+        await self._jobs.create(
+            job, max_active_per_tenant=self._settings.ingest_max_active_jobs_per_tenant
+        )
         task = asyncio.create_task(
             self._run(identity, job, content, content_type, embedding_model),
             name=f"ingest-{job.job_id}",
@@ -138,6 +141,10 @@ class IngestionService:
     def _forget_task(self, task: asyncio.Task[None]) -> None:
         self._tasks.discard(task)
         self._jobs_by_task.pop(task, None)
+
+    def active_job_keys(self) -> list[tuple[str, str]]:
+        """(tenant_id, job_id) of every job this process is working on (for lease heartbeats)."""
+        return [(job.tenant_id, job.job_id) for job in self._jobs_by_task.values()]
 
     async def get_job(self, identity: Identity, job_id: str) -> IngestJob:
         job = await self._jobs.get(identity.tenant_id, job_id)
@@ -173,11 +180,15 @@ class IngestionService:
         embedding_model: str,
     ) -> None:
         try:
-            await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
-            chunk_count = await self._ingest(identity, job, content, content_type, embedding_model)
-            await self._jobs.update(
-                job.tenant_id, job.job_id, status=JobStatus.COMPLETED, chunk_count=chunk_count
-            )
+            # The job stays QUEUED while it waits for a slot; cancelling it here marks it failed.
+            async with self._slots:
+                await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
+                chunk_count = await self._ingest(
+                    identity, job, content, content_type, embedding_model
+                )
+                await self._jobs.update(
+                    job.tenant_id, job.job_id, status=JobStatus.COMPLETED, chunk_count=chunk_count
+                )
         except asyncio.CancelledError:
             await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
             raise
@@ -229,6 +240,7 @@ class IngestionService:
                     "chunk_index": str(index),
                     "embedding_model": embedding_model,
                 },
+                embedding_model=embedding_model,
             )
             for index, (text, vector) in enumerate(zip(texts, vectors, strict=True))
         ]
@@ -236,6 +248,8 @@ class IngestionService:
             job.tenant_id,
             job.doc_id,
             records,
+            owner_user_id=identity.user_id,
+            source_name=job.source_name,
             guard=lambda existing: self._check_replace_allowed(
                 identity, existing, job.classification
             ),

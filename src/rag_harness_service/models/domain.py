@@ -33,6 +33,7 @@ class ExecutionMode(StrEnum):
     SYNTHESIS = "synthesis"
     SKILL = "skill"
     EVAL = "eval"
+    RETRIEVAL_STALE_EMBEDDINGS = "retrieval_stale_embeddings"
 
 
 class RetrievedChunk(TypedDict):
@@ -52,6 +53,25 @@ class ChunkRecord:
     embedding: tuple[float, ...]
     classification: Classification
     metadata: Mapping[str, str] = field(default_factory=dict)
+    # ModelRoute.model_id that produced `embedding`. Required (keyword-only, no default) so no
+    # call site can forget it; search only compares vectors of the same model AND dimension.
+    embedding_model: str = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentInfo:
+    """One row per (tenant, doc_id): the ONLY place classification and ownership live."""
+
+    tenant_id: str
+    doc_id: str
+    owner_user_id: str
+    classification: Classification
+    source_name: str
+    embedding_model: str
+    embedding_dim: int
+    chunk_count: int
+    created_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +132,7 @@ class TraceRecord:
     unknown_citations: tuple[str, ...]
     origin: Literal["api", "eval"]
     created_at: datetime
+    max_classification: Classification | None = None  # highest classification retrieved
 
 
 class FeedbackCandidateState(StrEnum):
@@ -131,6 +152,8 @@ class FeedbackRecord:
     corrected_answer: str | None
     candidate_state: FeedbackCandidateState | None
     created_at: datetime
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

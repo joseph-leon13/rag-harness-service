@@ -14,12 +14,15 @@ from rag_harness_service.core.exceptions import AuthenticationError, Authorizati
 from rag_harness_service.core.flags import FeatureFlags
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.services.contracts import RagServiceProtocol
+from rag_harness_service.services.documents import DocumentService
 from rag_harness_service.services.eval import EvalService
-from rag_harness_service.services.feedback import FeedbackService
+from rag_harness_service.services.feedback import CandidateReviewService, FeedbackService
 from rag_harness_service.services.ingestion import IngestionService
 
 if TYPE_CHECKING:  # container imports the router, which imports this module
     from rag_harness_service.container import Container
+    from rag_harness_service.repositories.base import CheckpointerFactory
+    from rag_harness_service.repositories.postgres.database import PostgresDatabase
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -32,6 +35,15 @@ def get_settings_dep(request: Request) -> Settings:
     return get_container(request).settings
 
 
+def get_database(request: Request) -> "PostgresDatabase | None":
+    """The Postgres pool, or None under the in-memory backend."""
+    return get_container(request).database
+
+
+def get_checkpointer_factory(request: Request) -> "CheckpointerFactory":
+    return get_container(request).checkpointer_factory
+
+
 def get_flags(request: Request) -> FeatureFlags:
     return get_container(request).flags
 
@@ -42,6 +54,14 @@ def get_ingestion(request: Request) -> IngestionService:
 
 def get_feedback_service(request: Request) -> FeedbackService:
     return get_container(request).feedback_service
+
+
+def get_document_service(request: Request) -> DocumentService:
+    return get_container(request).documents
+
+
+def get_review_service(request: Request) -> CandidateReviewService:
+    return get_container(request).review
 
 
 def get_rag(request: Request) -> RagServiceProtocol:

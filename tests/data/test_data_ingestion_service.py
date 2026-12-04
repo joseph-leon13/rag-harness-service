@@ -10,6 +10,7 @@ from rag_harness_service.core.exceptions import (
     ClearanceExceededError,
     ConflictError,
     DeclassificationForbiddenError,
+    DocumentOwnershipError,
     InvalidRequestError,
     JobNotFoundError,
     PayloadTooLargeError,
@@ -216,6 +217,7 @@ async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata()
     hits = await vectors.search(
         "tenant-a",
         embedder.embed_query("Needle sentence about llamas"),
+        embedding_model="fake/embed",
         allowed_classifications=ALLOWED,
         top_k=1,
     )
@@ -426,6 +428,7 @@ async def _texts(vectors, tenant="tenant-a"):
     hits = await vectors.search(
         tenant,
         HashingEmbeddings().embed_query("fox"),
+        embedding_model="fake/embed",
         allowed_classifications=frozenset(Classification),
         top_k=100,
     )
@@ -545,3 +548,77 @@ async def test_racing_declassification_cannot_slip_past_the_precheck():
     assert second_job.status is JobStatus.FAILED
     assert second_job.error.startswith("DECLASSIFICATION_FORBIDDEN")
     assert (await _texts(vectors))[1] == {Classification.RESTRICTED}
+
+
+# --- ownership on replace (PHASE2 5.1 default) ---------------------------------------------
+
+DAVE = Identity("tenant-a", "dave", Classification.INTERNAL)
+
+
+async def test_same_user_may_replace_their_own_document():
+    service, _, vectors = build()
+    await _seed(service, ALICE, Classification.INTERNAL)
+
+    await _seed(service, ALICE, Classification.INTERNAL, content=b"owner rewrite " * 30)
+
+    assert all("owner rewrite" in text for text in (await _texts(vectors))[0])
+    info = await vectors.get_document("tenant-a", "doc-1")
+    assert info.owner_user_id == "alice"
+
+
+async def test_non_owner_reader_gets_403_and_nothing_changes():
+    service, jobs, vectors = build()
+    await _seed(service, ALICE, Classification.INTERNAL)
+    before = await _texts(vectors)
+
+    with pytest.raises(DocumentOwnershipError) as raised:
+        await submit(service, DAVE, doc_id="doc-1", content=b"takeover " * 30)
+
+    assert raised.value.code == "DOCUMENT_OWNER_REQUIRED"
+    assert raised.value.http_status == 403
+    assert await _texts(vectors) == before
+    assert (await vectors.get_document("tenant-a", "doc-1")).owner_user_id == "alice"
+
+
+async def test_identical_bytes_from_a_second_user_hit_the_owner_check():
+    service, _, vectors = build()
+    first = await submit(service, ALICE)
+    await service.wait_idle()
+
+    with pytest.raises(DocumentOwnershipError):
+        await submit(service, DAVE)  # same content, so the same content-hash doc_id
+
+    assert (await vectors.get_document("tenant-a", first.doc_id)).owner_user_id == "alice"
+
+
+async def test_admin_may_replace_another_users_document_and_ownership_is_kept():
+    service, _, vectors = build()
+    await _seed(service, ALICE, Classification.INTERNAL)
+
+    await _seed(service, ADMIN, Classification.INTERNAL, content=b"admin rewrite " * 30)
+
+    assert all("admin rewrite" in text for text in (await _texts(vectors))[0])
+    assert (await vectors.get_document("tenant-a", "doc-1")).owner_user_id == "alice"
+
+
+async def test_racing_non_owner_replace_is_stopped_by_the_atomic_guard():
+    # Both submits pass the pre-check (doc absent). Dave's embedding is gated until Alice's job
+    # has stored the document, so Dave's upsert lands second and only the guard can stop it.
+    embeddings = GatedEmbeddings(marker="dave body")
+    service, jobs, vectors = build(embeddings)
+    first = await submit(service, ALICE, doc_id="race")
+    second = await submit(service, DAVE, doc_id="race", content=b"dave body " * 30)
+    assert await asyncio.to_thread(embeddings.reached.wait, 10)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    while (await jobs.get("tenant-a", first.job_id)).status is not JobStatus.COMPLETED:
+        assert loop.time() < deadline, "first job never completed"
+        await asyncio.sleep(0.005)
+    embeddings.release.set()
+    await service.wait_idle()
+
+    failed = await jobs.get("tenant-a", second.job_id)
+    assert failed.status is JobStatus.FAILED
+    assert failed.error.startswith("DOCUMENT_OWNER_REQUIRED")
+    assert (await vectors.get_document("tenant-a", "race")).owner_user_id == "alice"
+    assert all("dave body" not in text for text in (await _texts(vectors))[0])

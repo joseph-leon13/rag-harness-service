@@ -49,8 +49,20 @@ class TraceNotFoundError(NotFoundError):
     code = "TRACE_NOT_FOUND"
 
 
+class DocumentNotFoundError(NotFoundError):
+    code = "DOCUMENT_NOT_FOUND"
+
+
+class FeedbackNotFoundError(NotFoundError):
+    code = "FEEDBACK_NOT_FOUND"
+
+
 class UnknownFlagError(NotFoundError):
     code = "UNKNOWN_FLAG"
+
+
+class DocumentOwnershipError(AuthorizationError):
+    code = "DOCUMENT_OWNER_REQUIRED"
 
 
 class ConflictError(ServiceError):
@@ -63,6 +75,10 @@ class ThreadAwaitingApprovalError(ConflictError):
 
 class ThreadNotAwaitingApprovalError(ConflictError):
     code = "THREAD_NOT_AWAITING_APPROVAL"
+
+
+class CandidateNotPendingError(ConflictError):
+    code = "CANDIDATE_NOT_PENDING"
 
 
 class PayloadTooLargeError(ServiceError):
@@ -103,3 +119,11 @@ class UpstreamModelError(ServiceError):
 
 class CircuitOpenError(ServiceError):
     code, http_status = "CIRCUIT_OPEN", 503
+
+
+class IngestCapacityError(ServiceError):
+    code, http_status = "INGEST_CAPACITY_EXCEEDED", 429
+
+
+class ServiceUnavailableError(ServiceError):
+    code, http_status = "SERVICE_UNAVAILABLE", 503

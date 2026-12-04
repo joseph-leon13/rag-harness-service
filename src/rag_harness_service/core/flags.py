@@ -7,6 +7,7 @@ from enum import StrEnum
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import AuthorizationError, UnknownFlagError
 from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.core.text import NulRejectingRepository
 
 
 class FlagName(StrEnum):
@@ -17,12 +18,14 @@ class FlagName(StrEnum):
     LLM_JUDGE = "llm_judge"
 
 
-class FlagStore(ABC):
+class FlagStore(NulRejectingRepository, ABC):
     @abstractmethod
     async def get(self, name: FlagName) -> bool | None: ...  # None = unset -> default
 
     @abstractmethod
-    async def set(self, name: FlagName, enabled: bool) -> None: ...
+    async def set(
+        self, name: FlagName, enabled: bool, *, updated_by: str | None = None
+    ) -> None: ...
 
     @abstractmethod
     async def all(self) -> dict[FlagName, bool]: ...
@@ -35,7 +38,7 @@ class InMemoryFlagStore(FlagStore):
     async def get(self, name: FlagName) -> bool | None:
         return self._values.get(name)
 
-    async def set(self, name: FlagName, enabled: bool) -> None:
+    async def set(self, name: FlagName, enabled: bool, *, updated_by: str | None = None) -> None:
         self._values[name] = enabled
 
     async def all(self) -> dict[FlagName, bool]:
@@ -73,5 +76,7 @@ class FeatureFlags:
         # Authorise before name lookup so non-admins cannot probe the allowlist.
         if not actor.has_role(admin_role):
             raise AuthorizationError("admin role required to change flags")
-        await self._store.set(parse_flag_name(name), enabled)
+        await self._store.set(
+            parse_flag_name(name), enabled, updated_by=f"{actor.tenant_id}:{actor.user_id}"
+        )
         return await self.snapshot()

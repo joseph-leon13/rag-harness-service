@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
@@ -19,12 +20,16 @@ from rag_harness_service.core.exceptions import UnknownModelAliasError
 from rag_harness_service.gateway.types import ModelKind, ModelRoute
 
 TEST_JWT_SECRET = "test-only-secret-" + "x" * 40
+# pydantic-settings treats `_secrets_dir=None` as "use the class default", so hermeticity (a
+# RAG_SECRETS_DIR in the environment must not leak in) needs a real, empty directory.
+_EMPTY_SECRETS_DIR = tempfile.TemporaryDirectory(prefix="rag-test-empty-secrets-")
 
 
 def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {"environment": "development", "jwt_secret": TEST_JWT_SECRET}
     values.update(overrides)
-    return Settings(_env_file=None, **values)  # never read a developer's .env
+    # never read a developer's .env or a secrets directory
+    return Settings(_env_file=None, _secrets_dir=_EMPTY_SECRETS_DIR.name, **values)
 
 
 def mint_token(
@@ -163,3 +168,27 @@ class FakeModelProvider:
         self.resolve(alias, ModelKind.EMBEDDING)
         self.requested.append((alias, None))
         return self._embeddings
+
+
+def pdf_with_text(text_stream: bytes) -> bytes:
+    """A minimal valid one-page PDF whose content stream is `text_stream`."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(text_stream) + text_stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+    return out

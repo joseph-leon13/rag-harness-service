@@ -36,7 +36,7 @@ from rag_harness_service.core.exceptions import (
 from rag_harness_service.core.flags import FlagName
 from rag_harness_service.core.observability import log_span, new_trace_id
 from rag_harness_service.core.safety import redact_pii
-from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.gateway.types import ModelKind
 from rag_harness_service.harness.context import (
     APPROVAL_NODE,
@@ -253,6 +253,11 @@ class RagService:
                 unknown_citations=tuple(values["unknown_citations"]),
                 origin=origin,
                 created_at=now,
+                max_classification=max(
+                    (Classification(chunk["classification"]) for chunk in retrieved),
+                    key=lambda classification: classification.rank,
+                    default=None,
+                ),
             )
         )
         await self._episodic.record(

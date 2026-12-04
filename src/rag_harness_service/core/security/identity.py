@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+from rag_harness_service.core.text import NUL
+
 
 class Classification(StrEnum):
     """Ordered lowest -> highest; declaration order is load-bearing (rank)."""
@@ -37,6 +39,8 @@ class Identity:
             raise ValueError("invalid tenant_id")
         if not self.user_id:
             raise ValueError("empty user_id")
+        if NUL in self.user_id or any(NUL in role for role in self.roles):
+            raise ValueError("identity claims must not contain NUL")  # unstorable: never a 500
 
     def can_access(self, classification: Classification) -> bool:
         return classification.rank <= self.clearance.rank

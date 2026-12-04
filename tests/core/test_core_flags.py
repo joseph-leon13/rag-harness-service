@@ -69,3 +69,35 @@ async def test_store_all_returns_copy():
     snapshot = await store.all()
     snapshot[FlagName.HISTORY_COMPACTION] = True
     assert await store.get(FlagName.HISTORY_COMPACTION) is None
+
+
+class RecordingStore(InMemoryFlagStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.updated_by: list[str | None] = []
+
+    async def set(self, name, enabled, *, updated_by=None):
+        self.updated_by.append(updated_by)
+        await super().set(name, enabled, updated_by=updated_by)
+
+
+async def test_set_flag_records_who_changed_it_as_tenant_and_user():
+    store = RecordingStore()
+    flags = FeatureFlags(store, default_flag_values(make_settings()))
+
+    await flags.set_flag(
+        Identity("acme", "root", Classification.INTERNAL, frozenset({"admin"})),
+        "llm_judge",
+        False,
+        admin_role="admin",
+    )
+
+    assert store.updated_by == ["acme:root"]
+
+
+async def test_updated_by_is_optional_on_the_store():
+    store = InMemoryFlagStore()
+    await store.set(FlagName.LLM_JUDGE, False)
+    await store.set(FlagName.LLM_JUDGE, True, updated_by="t:u")
+
+    assert await store.get(FlagName.LLM_JUDGE) is True

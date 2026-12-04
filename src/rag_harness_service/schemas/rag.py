@@ -3,21 +3,28 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from rag_harness_service.core.security.identity import Classification
+from rag_harness_service.core.text import StorableText, reject_nul
 from rag_harness_service.models.domain import JobStatus, TurnStatus
 
 ThreadId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+Question = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=4000),
+    AfterValidator(reject_nul),
+]
 
 
 class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: Question
     thread_id: ThreadId | None = None  # None -> uuid4().hex
-    model_alias: str | None = Field(default=None, max_length=64)  # None -> CHAT_ALIAS_SYNTHESIS
-    skill: str | None = Field(default=None, max_length=64)
+    model_alias: StorableText | None = Field(
+        default=None, max_length=64
+    )  # None -> CHAT_ALIAS_SYNTHESIS
+    skill: StorableText | None = Field(default=None, max_length=64)
 
 
 class QueryResponse(BaseModel):
@@ -42,7 +49,7 @@ class ResumeRequest(BaseModel):
 
 class RewindRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    checkpoint_id: str = Field(min_length=1, max_length=128)
+    checkpoint_id: StorableText = Field(min_length=1, max_length=128)
     question: Question | None = None  # None = replay; set = fork with a new turn
 
 

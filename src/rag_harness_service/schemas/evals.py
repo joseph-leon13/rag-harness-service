@@ -4,13 +4,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from rag_harness_service.core.text import StorableText
 from rag_harness_service.schemas.rag import Question
 
 
 class EvalSample(BaseModel):
     question: Question
-    relevant_doc_ids: list[str] = Field(default_factory=list, max_length=100)
-    reference_answer: str | None = Field(default=None, max_length=8000)
+    relevant_doc_ids: list[StorableText] = Field(default_factory=list, max_length=100)
+    reference_answer: StorableText | None = Field(default=None, max_length=8000)
 
 
 class EvalRunRequest(BaseModel):
@@ -20,7 +21,7 @@ class EvalRunRequest(BaseModel):
     mode: Literal["full", "retrieval_only"] = "full"
     top_k: int | None = Field(default=None, ge=1, le=50)
     use_llm_judge: bool = False
-    judge_alias: str | None = None
+    judge_alias: StorableText | None = None
 
 
 class EvalSampleResult(BaseModel):

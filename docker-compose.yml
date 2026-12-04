@@ -1,0 +1,92 @@
+# rag-harness-service local stack. Fixed project name: never collides with other stacks on this
+# host. Postgres on 127.0.0.1:55432 only; the app on 127.0.0.1:58000 only.
+# Profiles: test = db only; dev = db + migrate (one-shot) + app.
+name: rag-harness
+
+services:
+  db:
+    # pgvector 0.8.7 on Postgres 17 (trixie), pinned by the MULTI-ARCH INDEX digest of the tag
+    # (resolved 2026-12-04 with `docker buildx imagetools inspect`; amd64 + arm64).
+    image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+    profiles: [dev, test]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+    secrets: [postgres_superuser_password, rag_owner_password, rag_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:55432:5432"]
+    command: ["postgres", "-c", "max_connections=100"]
+    shm_size: 256mb
+    healthcheck: # TCP on purpose: the init-time temp server listens on no TCP port
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    networks: [backend]
+    restart: unless-stopped
+
+  migrate:
+    # One-shot schema step: the ONLY service holding the owner (DDL-capable) credential.
+    build: {context: ., target: runtime}
+    image: rag-harness-service:dev
+    profiles: [dev]
+    command: ["rag-migrate"]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://rag_owner@db:5432/rag
+    secrets:
+      - {source: rag_owner_password, target: migration_database_password}
+    depends_on:
+      db: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: {disable: true} # one-shot: the image HEALTHCHECK targets the web server
+    networks: [backend]
+    restart: "no"
+
+  app:
+    build: {context: ., target: runtime}
+    image: rag-harness-service:dev
+    profiles: [dev]
+    env_file:
+      - {path: ./compose.env, required: false}
+    environment:
+      STORAGE_BACKEND: postgres
+      CHECKPOINTER: postgres
+      DATABASE_URL: postgresql://rag_app@db:5432/rag
+    secrets:
+      - {source: rag_app_password, target: database_password}
+      - {source: jwt_secret, target: jwt_secret}
+    ports: ["127.0.0.1:58000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"] # Starlette spools uploads over 1 MB to /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s # above uvicorn's --timeout-graceful-shutdown 20
+    networks: [backend]
+    restart: unless-stopped
+
+volumes:
+  pgdata: {name: rag-harness-pgdata}
+
+networks:
+  backend: {name: rag-harness-backend}
+
+secrets:
+  postgres_superuser_password: {file: ./secrets/postgres_superuser_password}
+  rag_owner_password: {file: ./secrets/rag_owner_password}
+  rag_app_password: {file: ./secrets/rag_app_password}
+  jwt_secret: {file: ./secrets/jwt_secret}

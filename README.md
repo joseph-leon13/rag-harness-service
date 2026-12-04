@@ -2,12 +2,15 @@
 
 A multi-tenant retrieval-augmented question-answering service: FastAPI in front, a LangGraph
 harness behind it, and an alias-based model gateway that runs on commercial AWS Bedrock and on
-AWS GovCloud Bedrock (FIPS endpoints). Phase 1 is the corrected foundation: everything is
-in-memory behind repository interfaces so Phase 2 can swap in Postgres without touching callers.
+AWS GovCloud Bedrock (FIPS endpoints). Storage sits behind repository interfaces: the default is
+in-memory (tests and quick local runs); `STORAGE_BACKEND=postgres` selects durable Postgres +
+pgvector repositories, and `CHECKPOINTER=postgres` (a separate setting, default `memory`) selects
+the LangGraph Postgres checkpointer. Set both for durability (see "Run with Docker").
 
 Verified against **langgraph 1.2.25** (the version `uv.lock` resolves; check with
 `uv run python -c "import importlib.metadata as m; print(m.version('langgraph'))"`).
-The pin is `langgraph>=1.2.25,<1.3`. The service relies on `interrupt()`, the
+Every runtime and dev dependency is pinned to an exact version in `pyproject.toml`
+(`langgraph==1.2.25`) and locked in `uv.lock`; only the `uv_build` build backend is a range. The service relies on `interrupt()`, the
 `__interrupt__` key in `ainvoke` output, `astream(stream_mode=["updates", "messages"])` in the
 default (v1) tuple format, and `aupdate_state(..., as_node=...)`. The canary test
 `tests/harness/test_harness_langgraph_contract.py` fails loudly if an upgrade changes any of it.
@@ -37,6 +40,72 @@ uv run ruff check
 
 All tests use fake chat models and deterministic hashing embeddings: no network, no AWS.
 
+## Run with Docker
+
+Prerequisites: Docker with Compose v2.24 or newer (`env_file` with `required: false`), and `uv`.
+Everything runs under the fixed Compose project name `rag-harness`; the volume is
+`rag-harness-pgdata` and the network `rag-harness-backend`.
+
+```bash
+uv run python scripts/make_dev_secrets.py   # secrets/* (kept if present) and .env.test
+cp -n compose.env.example compose.env       # optional, non-secret app settings
+docker compose --profile dev build
+docker compose --profile dev up -d          # db -> migrate (one-shot) -> app
+docker compose --profile dev ps -a          # migrate: Exited (0); app: healthy
+curl -fsS 127.0.0.1:58000/api/v1/health
+curl -fsS 127.0.0.1:58000/api/v1/ready
+```
+
+Profiles: `test` starts only the database (what the Postgres tests use); `dev` starts the
+database, the `migrate` one-shot and the app. Published ports are bound to `127.0.0.1` only:
+Postgres on `55432`, the app on `58000`. Put a TLS-terminating proxy in front for anything else.
+
+**Migrations are an explicit step.** `rag-migrate` (the `migrate` service; `rag-migrate --check`
+exits 1 if anything is pending) applies the numbered SQL files in
+`src/rag_harness_service/migrations/sql/` and the LangGraph checkpointer tables as the owner
+role, under an advisory lock, and refuses a changed checksum of an applied file. The app never
+migrates: it verifies the schema version at startup, refuses to start when behind (run
+`rag-migrate`) and warns when ahead. This keeps DDL-capable credentials out of every app replica.
+
+**Roles.** `rag_owner` owns the schema and is used only by `rag-migrate`. `rag_app` (member of
+`rag_runtime`) is what the app connects as: not a superuser, no `BYPASSRLS`, not a member of an
+owner role. That matters because table owners and superusers bypass row-level security, which is
+what isolates tenants in the `rag` tables; the app refuses to start under such a role. The
+`langgraph` checkpoint tables are **not** under row-level security (the library creates them):
+`rag_app` can read and write all of them, and isolation there is only the
+`tenant:sha256(user):thread` key that every access goes through. `postgres`
+(superuser) exists only to bootstrap the empty volume (`docker/postgres/initdb/`).
+
+**Secrets.** Passwords and the JWT secret are Compose secret files under `secrets/`, mounted at
+`/run/secrets` and read through `RAG_SECRETS_DIR`; they never appear in `docker inspect` or an
+image layer. The app mounts only `database_password` and `jwt_secret`; `migrate` mounts only the
+owner password. File-sourced Compose secrets are bind mounts that ignore `mode`, `uid` and `gid`,
+so `make_dev_secrets.py` writes the files 0644 inside a 0700 `secrets/` directory: the
+directory protects them on the host, and the postgres (uid 999) and app (uid 10001) containers
+can read them. Passwords are baked into the volume at first initialization, so the script never
+overwrites an existing file. Only non-secret settings go through `compose.env`. The image runs as
+UID 10001 with a root-owned, read-only virtualenv, a read-only root filesystem, a tmpfs `/tmp`,
+all capabilities dropped and `no-new-privileges`.
+
+**Durability and replicas.** Ingest jobs are durable rows with a lease that a heartbeat renews
+(`INGEST_HEARTBEAT_SECONDS`). At startup and periodically a sweep marks jobs whose lease is at
+least `INGEST_JOB_LEASE_SECONDS` stale as failed (`INGEST_INTERRUPTED`); the client resubmits,
+which is idempotent for the default content-hash `doc_id`. Interrupted jobs are not resumed.
+Per-thread locks are per process, so **run exactly one app replica** (or use sticky routing by
+thread) until a cross-replica design exists. If you scale out, keep the connection budget:
+`replicas * (DB_POOL_MAX_SIZE + CHECKPOINT_POOL_MAX_SIZE) + 10 <= max_connections` (100 in the
+Compose database).
+
+**Teardown (this project only).**
+
+```bash
+docker compose --profile dev --profile test down      # keeps the rag-harness-pgdata volume
+docker compose --profile dev --profile test down -v   # ALSO deletes rag-harness-pgdata
+```
+
+Never run `docker volume prune` or `docker system prune` on a shared host: they remove
+resources that belong to other projects.
+
 ## Authentication and a token-mint example
 
 Identity comes only from a verified bearer JWT (HS256 in development; the `IdentityProvider`
@@ -60,12 +129,16 @@ curl -s -X POST localhost:8000/api/v1/rag/query -H "Authorization: Bearer $TOKEN
   -H 'Content-Type: application/json' -d '{"question": "What is the retention policy?"}'
 ```
 
-The `admin` role (configurable with `ADMIN_ROLE`) is required for `PUT /flags/{name}` and
-`POST /evals/run`.
+The `admin` role (configurable with `ADMIN_ROLE`) is required for `PUT /flags/{name}`,
+`POST /evals/run`, and the eval-candidate review routes (`GET /feedback/candidates`,
+`POST /feedback/candidates/{id}/review`), which stay within the admin's own tenant. An admin may
+also replace, delete or reclassify documents owned by someone else, but never beyond their own
+clearance.
 
 ## API
 
-All routes are under `/api/v1`. Everything except `GET /health` requires a bearer token. The
+All routes are under `/api/v1`. Everything except `GET /health` and `GET /ready` requires a
+bearer token. The
 interactive docs routes described above exist only in development and are unauthenticated
 there. Errors always use the envelope `{"error": {"code", "message", "details"}}`; unexpected
 failures are a `500` with no stack trace.
@@ -73,6 +146,7 @@ failures are a `500` with no stack trace.
 | Route | Purpose |
 |---|---|
 | `GET /health` | Liveness, environment, partition. No auth (so it discloses both). |
+| `GET /ready` | Readiness: pings the database pool(s). No auth. `200`, or a bare `503` with no detail. |
 | `POST /rag/query` | Answer a question. Returns `status` (`answered`, `awaiting_approval`, `declined`). |
 | `POST /rag/query/stream` | Same, as server-sent events: `token`* then one `interrupt`, `final` or `error`. |
 | `POST /rag/threads/{id}/resume` | Approve, decline or edit a question awaiting low-confidence review. |
@@ -80,7 +154,12 @@ failures are a `500` with no stack trace.
 | `GET /rag/threads/{id}/checkpoints` | Checkpoint history, newest first. |
 | `POST /rag/ingest` | Multipart upload (`file`, `classification`, optional `doc_id`). `202` with a job id. |
 | `GET /rag/ingest/{job_id}` | Job status: `queued`, `running`, `failed`, `completed`. |
+| `GET /rag/documents/{doc_id}` | A document the caller may read. `404` if absent or unreadable. |
+| `PATCH /rag/documents/{doc_id}` | Reclassify. Owner or admin; lowering needs admin. Clearance still applies. |
+| `DELETE /rag/documents/{doc_id}` | Delete (`204`). Owner or admin. |
 | `POST /feedback` | Rate an answer; a corrected answer becomes a `pending_review` candidate. |
+| `GET /feedback/candidates` | Admin. Pending eval candidates in the admin's tenant that they may read. |
+| `POST /feedback/candidates/{id}/review` | Admin. Approve (adds an eval example) or reject; once only. |
 | `POST /evals/run` | Admin. Retrieval metrics and an optional LLM judge. |
 | `GET /flags` | Current feature flags. |
 | `PUT /flags/{name}` | Admin. Toggle an allowlisted flag. |
@@ -132,8 +211,19 @@ at least 32 characters.
 | `ENABLE_REDUCTO` / `REDUCTO_API_KEY` | `false` / none | Reducto is a stub; blocked on GovCloud. |
 | `EVAL_MAX_SAMPLES` | `50` | Cap per `/evals/run` request. |
 | `BREAKER_FAILURE_THRESHOLD` / `BREAKER_RESET_SECONDS` | `5` / `30` | Circuit breaker per model alias. |
-| `CHECKPOINTER` | `memory` | `postgres` is Phase 2 and is refused today. |
-| `POSTGRES_DSN` | none | Phase 2. |
+| `STORAGE_BACKEND` / `CHECKPOINTER` | `memory` / `memory` | `memory` or `postgres`. Production refuses memory unless `ALLOW_EPHEMERAL_STORAGE=true`. |
+| `ALLOW_EPHEMERAL_STORAGE` | `false` | Allow memory backends in production (data lost on restart). |
+| `DATABASE_URL` | none | `postgresql://user@host:port/db`; required for the postgres backends. No password in the URL outside development. |
+| `DATABASE_PASSWORD` | none | Env or the `database_password` secret file. |
+| `RAG_SECRETS_DIR` | none | Process variable (not a setting): directory of secret files. The image sets `/run/secrets`. |
+| `DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE` | `1` / `10` | Application pool. |
+| `CHECKPOINT_POOL_MIN_SIZE` / `CHECKPOINT_POOL_MAX_SIZE` | `1` / `10` | Checkpointer pool (its own connections). |
+| `DB_POOL_TIMEOUT_SECONDS` | `10` | Wait for a pooled connection. |
+| `DB_STATEMENT_TIMEOUT_MS` | `30000` | Per-statement timeout on app connections. |
+| `INGEST_MAX_ACTIVE_JOBS_PER_TENANT` | `4` | More active jobs for a tenant are `429`. |
+| `INGEST_MAX_CONCURRENT_JOBS` | `2` | Concurrent ingest jobs per process. |
+| `INGEST_JOB_LEASE_SECONDS` / `INGEST_HEARTBEAT_SECONDS` | `300` / `30` | Job lease and heartbeat; the lease must be at least 3x the heartbeat. |
+| `MIGRATION_DATABASE_URL` / `MIGRATION_DATABASE_PASSWORD` | none | `rag-migrate` only: owner connection (password also via the `migration_database_password` secret file). |
 
 `.env.example` lists every variable with an empty value. `Settings` sets `env_ignore_empty=True`,
 so an unedited copy loads and every empty variable falls back to its default (a test covers it).
@@ -162,14 +252,20 @@ changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag tu
   lower its classification unless they hold the admin role (`403 DECLASSIFICATION_FORBIDDEN`).
   The default `doc_id` is a content hash, so uploading identical bytes under a lower label is
   caught by the same rule.
+- Documents have an owner (the first uploader). Replace, delete and reclassify are allowed for
+  the owner or an admin; anyone else gets `403 DOCUMENT_OWNER_REQUIRED`. Reads stay governed by
+  classification, which lives only on the document row so a reclassification applies to search
+  immediately.
 - Feedback is verified against the caller's own traces. A corrected answer is stored as
-  `pending_review` and is never written to the eval set in Phase 1.
+  `pending_review` and reaches the eval set only when an admin approves it (the review is a
+  single compare-and-set, so it can be resolved once); the approval and the eval example are one
+  transaction.
 - Eval runs force HITL off and use a fresh `eval-<uuid>` thread per sample.
 - GovCloud FIPS comes from botocore endpoint resolution (`use_fips_endpoint`), not a
   hard-coded URL. If botocore's ruleset has no FIPS endpoint for a region, the offline client
   test fails loudly; that is intended.
-- When the Postgres checkpointer arrives, set `LANGGRAPH_STRICT_MSGPACK=true`. Graph state is
-  kept to JSON-primitive types so strict mode is safe.
+- The Postgres checkpointer uses a strict msgpack serializer, and the image also sets
+  `LANGGRAPH_STRICT_MSGPACK=true`. Graph state is kept to safe types so strict mode is safe.
 
 ## License
 
@@ -179,10 +275,20 @@ MIT. See [LICENSE](LICENSE).
 
 Persistence and platform:
 
-- Persistence is in-memory. Postgres/pgvector repositories and checkpointer are Phase 2.
-- Per-thread locks and ingestion tasks are in-process and are lost on restart; an ingest job
-  that was running at shutdown is marked failed, not resumed.
-- Feature flags are global to the process, not per tenant, and are not shared across replicas.
+- The default backend is in-memory (lost on restart); use `STORAGE_BACKEND=postgres` and
+  `CHECKPOINTER=postgres` for durability.
+- Vector search is exact (filter, then rank) with no ANN index: correct at expected tenant
+  sizes, but a scale path (HNSW/IVFFlat with partial indexes or partitioning) is future work,
+  because approximate indexes filter after the index scan.
+- Per-thread locks are per process: run one app replica (or use sticky routing) until a
+  cross-replica lease/fencing design exists.
+- An interrupted ingest job is marked failed (`INGEST_INTERRUPTED`) and must be resubmitted; it
+  is not resumed, because that would need the raw upload stored durably.
+- Checkpointed text is not scrubbed when a document is deleted or reclassified (the
+  checkpointer's blob format is library-internal).
+- Feature flags are durable and shared across replicas but remain global, not per tenant, and
+  there is no separate platform-admin role.
+- The eval dataset is written (with a human review step) but no eval run reads it yet.
 - The Reducto parser is a stub. Episodic memory is recorded but not injected into prompts. The
   tools registry (per-tool required clearance) exists but is not wired into the graph.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
@@ -193,31 +299,62 @@ Authorization gaps (known, not fixed):
 - Resume, replay and query on an existing thread reuse the checkpointed retrieved chunks and
   messages without re-checking the thread owner's CURRENT clearance. A user whose clearance was
   lowered after retrieval can still resume their own awaiting thread.
-- Documents have no owner. Any user whose clearance covers an existing document may replace it
-  with the same or a higher classification (see the ingest policy above), including a colleague
-  who did not upload it.
 - The `409 doc_id is not available` on re-ingest tells a caller that a document with that id
   exists in their tenant at a classification they cannot read. With the default content-hash
   `doc_id` it also confirms that identical bytes were uploaded at a higher classification. A
   user with high clearance can also occupy a `doc_id` so lower-clearance users cannot use it.
-- Chunks keep the classification they had at ingest. Checkpointed text survives a document
-  delete, reclassification or clearance downgrade, and rewinding restores messages that
-  compaction removed from the head state.
+- Checkpointed text survives a document delete, reclassification or clearance downgrade, and
+  rewinding restores messages that compaction removed from the head state.
 - Any admin-role token can toggle global flags for EVERY tenant.
-- Feedback `comment` and `corrected_answer` are not PII-redacted.
 - Card redaction is a heuristic. It redacts any run of adjacent digit groups (13 to 19 digits)
   that passes the Luhn check, taking the union of overlapping candidates, so it can over-redact
   long lists of short numbers by chance and it cannot catch obfuscated or spelled-out numbers.
   It is not a substitute for not sending card data to the service.
 - `GET /health` discloses environment and partition without a token. The default `ENVIRONMENT`
   is `development`; set it explicitly in every deployment.
+- Eval-candidate review checks only the classification of the retrieved chunks of the trace's own
+  turn (`trace.max_classification`). An answer that drew on an earlier, higher-classified turn of
+  the same thread, or on a document reclassified upward later, can still be shown to a reviewer
+  with lower clearance. A thread-cumulative classification is future work.
+- Checkpoints persist with no retention policy, including the up-to-50 `eval-<uuid>` threads each
+  eval run creates.
+- Row-level security is ENABLED, not FORCED. It protects tenants only while the startup role check
+  holds, which is why the app refuses to start as an owner, superuser or BYPASSRLS role.
+- If the `vector` extension is missing, startup reports "could not connect within Ns" (the
+  pool's configure step fails) rather than the precise reason. A deployment that uses Postgres
+  only for the checkpointer (`CHECKPOINTER=postgres`, `STORAGE_BACKEND=memory`) still needs the
+  `rag` schema migrated and the `vector` extension, because startup runs the same role and
+  schema verification.
+- Text that cannot be stored is only partly covered. NUL (U+0000) is rejected or stripped at every
+  edge and by a guard on every repository method. Lone UTF-16 surrogates (for example the JSON
+  escape `\ud800` in an uploaded `.json` file, a JWT `sub`, or an unknown JSON key) are not
+  handled: Postgres rejects them where the in-memory backend accepts them, so such input can fail
+  a job or return a `500`.
+- The NUL guard wraps only plain public coroutine methods defined on a repository class
+  (async generators, sync methods and classmethods are skipped), and its source-scan gate uses the
+  same rule. The LangGraph checkpointer is outside the guard: graph-state strings are safe only
+  because each source is sanitized separately, so a new state field filled from a new external
+  source must be sanitized by its author.
+- Migration `0002` drops the old two-argument stale-job sweep function. An older app build running
+  against a newer schema fails its sweep every tick (`UndefinedFunction`), so stuck jobs would
+  fill the per-tenant cap and tenants would get `429`. Deploy the new image before, or together
+  with, the migration.
+- The stale-job sweep is the one cross-tenant write the app role can make. Its lease floor
+  (30 seconds) is about the heartbeat interval, so a job that is heartbeated every 30 seconds can
+  occasionally be old enough to be swept by a compromised app role; row-level security protects
+  against a forgotten tenant predicate, not against a compromised app role.
+- The `global_tx` source-scan gate matches the function name, not a direct
+  `db.pool.connection()` call. Row-level security still fails closed for such a call.
+- `GET /feedback/candidates` loads every pending candidate in the tenant and filters in Python:
+  fine at expected sizes, unbounded in principle.
+- The database bootstrap script passes role passwords as `psql -v` arguments, visible to `ps`
+  inside the container during first initialization only.
 
 Model gateway and configuration:
 
-- Changing the embedding alias leaves old vectors of another dimension; in-memory search silently
-  skips them, so queries answer "insufficient context" until documents are re-ingested.
-- Aliases are not validated at startup: a bad `EMBEDDING_ALIAS` or `CHAT_ALIAS_*` surfaces as a
-  `422` on requests, and a bad `CHAT_ALIAS_FAST` silently disables compaction.
+- Changing the embedding alias leaves old vectors from another model or dimension; search only
+  compares same-model, same-dimension vectors, so queries answer "insufficient context" (now
+  flagged with the `retrieval_stale_embeddings` execution mode) until documents are re-ingested.
 - Model catalog, YAML and env overrides accept any model id string with no partition check.
   `BEDROCK_ENDPOINT_URL` has no https/FIPS validation, and `GATEWAY_BACKEND=litellm` is allowed
   on `aws-us-gov`.
@@ -227,8 +364,8 @@ Model gateway and configuration:
 
 Ingestion and operations:
 
-- Ingest has no queue cap or per-tenant limit and shares the default thread executor with
-  query-time embedding, so a burst of uploads can slow queries.
+- Ingest is capped per tenant (`429`) and per process, but still shares the default thread
+  executor with query-time embedding, so a burst of uploads can slow queries.
 - The `MAX_UPLOAD_BYTES` cap applies after Starlette has spooled the request body. Cap request
   size at the proxy as well.
 - Real Starlette client-disconnect cleanup of streams is only tested at the service-generator

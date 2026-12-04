@@ -16,6 +16,7 @@ from rag_harness_service.api.sse import SSE_HEADERS, SSE_MEDIA_TYPE, encode_stre
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import PayloadTooLargeError
 from rag_harness_service.core.security.identity import Classification
+from rag_harness_service.core.text import StorableText
 from rag_harness_service.schemas.rag import (
     CheckpointListResponse,
     IngestAccepted,
@@ -55,21 +56,21 @@ async def query_stream(
 
 @router.post("/threads/{thread_id}/resume")
 async def resume(
-    thread_id: str, body: ResumeRequest, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, body: ResumeRequest, identity: CurrentIdentity, rag: Rag
 ) -> QueryResponse:
     return await rag.resume(identity, thread_id, body)
 
 
 @router.post("/threads/{thread_id}/rewind")
 async def rewind(
-    thread_id: str, body: RewindRequest, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, body: RewindRequest, identity: CurrentIdentity, rag: Rag
 ) -> QueryResponse:
     return await rag.rewind(identity, thread_id, body)
 
 
 @router.get("/threads/{thread_id}/checkpoints")
 async def list_checkpoints(
-    thread_id: str, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, identity: CurrentIdentity, rag: Rag
 ) -> CheckpointListResponse:
     return await rag.list_checkpoints(identity, thread_id)
 
@@ -81,7 +82,7 @@ async def ingest(
     settings: AppSettings,
     file: Annotated[UploadFile, File()],
     classification: Annotated[Classification, Form()],
-    doc_id: Annotated[str | None, Form()] = None,
+    doc_id: Annotated[StorableText | None, Form()] = None,
 ) -> IngestAccepted:
     # Read one byte past the cap: enough to know it is too large without buffering the rest.
     content = await file.read(settings.max_upload_bytes + 1)
@@ -101,7 +102,7 @@ async def ingest(
 
 @router.get("/ingest/{job_id}")
 async def get_ingest_job(
-    job_id: str, identity: CurrentIdentity, ingestion: Ingestion
+    job_id: StorableText, identity: CurrentIdentity, ingestion: Ingestion
 ) -> IngestJobResponse:
     job = await ingestion.get_job(identity, job_id)
     return IngestJobResponse(

@@ -24,10 +24,12 @@ def assert_unauthenticated(response) -> None:
     assert set(body["error"]) == {"code", "message", "details"}
 
 
-async def test_health_is_the_only_open_route(rig: ApiRig) -> None:
+async def test_health_and_ready_are_the_only_open_routes(rig: ApiRig) -> None:
     response = await rig.client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "environment": "development", "partition": "aws"}
+    ready = await rig.client.get("/api/v1/ready")
+    assert (ready.status_code, ready.json()) == (200, {"status": "ready"})
 
 
 async def test_missing_authorization_header_is_401(rig: ApiRig) -> None:
@@ -100,6 +102,8 @@ async def test_clearance_header_does_not_raise_clearance(rig: ApiRig) -> None:
 
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
+# The ONLY unauthenticated operations. Adding to this set is a security decision.
+OPEN_ROUTES = {"/api/v1/health", "/api/v1/ready"}
 
 
 async def test_every_non_health_operation_rejects_missing_credentials(rig: ApiRig) -> None:
@@ -117,9 +121,10 @@ async def test_every_non_health_operation_rejects_missing_credentials(rig: ApiRi
     ]
     assert len(operations) >= 12  # fails loudly if enumeration ever returns nothing
 
+    assert {path for _, path in operations} >= OPEN_ROUTES  # the allowlist names real routes
     not_rejected: list[str] = []
     for method, path in operations:
-        if path == "/api/v1/health":
+        if path in OPEN_ROUTES:
             continue
         concrete = re.sub(r"\{[^}]+\}", "x", path)
         response = await rig.client.request(method.upper(), concrete)

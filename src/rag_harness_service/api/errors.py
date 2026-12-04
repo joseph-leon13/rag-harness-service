@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from rag_harness_service.core.exceptions import ServiceError
+from rag_harness_service.core.text import UnstorableTextError
 from rag_harness_service.schemas.common import ErrorBody, ErrorResponse
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,15 @@ def _validation_error_handler(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+def _unstorable_text_handler(_: Request, exc: Exception) -> JSONResponse:
+    """Backstop: request schemas reject NUL first, so this is only reached by a value no schema
+    covers. It is still the caller's input that cannot be stored, never a server fault."""
+    assert isinstance(exc, UnstorableTextError)
+    return error_response(
+        422, VALIDATION_ERROR_CODE, "request contains a character that cannot be stored (U+0000)"
+    )
+
+
 def _http_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StarletteHTTPException)
     return error_response(
@@ -70,5 +80,6 @@ def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
 def install_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ServiceError, _service_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(UnstorableTextError, _unstorable_text_handler)
     app.add_exception_handler(StarletteHTTPException, _http_error_handler)
     app.add_exception_handler(Exception, _unhandled_error_handler)

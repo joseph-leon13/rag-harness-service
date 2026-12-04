@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 
 from rag_harness_service.core.config import Settings
@@ -77,7 +78,7 @@ class Stack:
     deps: HarnessDeps
     graph: Any
     service: RagService
-    saver: InMemorySaver = field(default_factory=InMemorySaver)
+    saver: BaseCheckpointSaver = field(default_factory=InMemorySaver)
 
     async def seed(
         self,
@@ -99,8 +100,11 @@ class Stack:
                     text=text,
                     embedding=vector,
                     classification=classification,
+                    embedding_model="fake/embed",
                 )
             ],
+            owner_user_id="user-1",
+            source_name=f"{doc_id}.txt",
         )
 
     async def seed_pairs(self, identity: Identity, thread_id: str, pairs: int) -> list[str]:
@@ -133,6 +137,7 @@ def stack_factory() -> StackFactory:
         synth_fail_with: Exception | None = None,
         fast_fail_with: Exception | None = None,
         hitl: bool = False,
+        saver: BaseCheckpointSaver | None = None,
         **setting_overrides: Any,
     ) -> Stack:
         # HITL is opt-in so unrelated tests never stop at a low-confidence review.
@@ -150,7 +155,7 @@ def stack_factory() -> StackFactory:
         embeddings = HashingEmbeddings()
         provider = FakeModelProvider(chat={"smart": synth, "fast": fast}, embeddings=embeddings)
         vectors = InMemoryVectorRepository()
-        saver = InMemorySaver()
+        saver = saver if saver is not None else InMemorySaver()
         deps = HarnessDeps(
             settings=settings,
             vectors=vectors,

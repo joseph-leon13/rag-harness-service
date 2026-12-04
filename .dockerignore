@@ -1,0 +1,23 @@
+# Keep secrets, local state and everything the image does not need out of the build context.
+.git
+.gitignore
+.venv
+.env
+.env.*
+!.env.example
+compose.env
+secrets/
+.kt/
+.claude/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__
+**/*.pyc
+tests/
+docker/
+scripts/
+docker-compose.yml
+Dockerfile
+.dockerignore
+*.md
+!README.md
