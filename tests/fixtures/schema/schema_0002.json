@@ -1,0 +1,1548 @@
+{
+  "default_acl": [],
+  "extensions": [
+    "plpgsql",
+    "vector"
+  ],
+  "langgraph": {
+    "relations": {
+      "checkpoint_blobs": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "kind": "r",
+        "owner": "rag_owner"
+      },
+      "checkpoint_migrations": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "kind": "r",
+        "owner": "rag_owner"
+      },
+      "checkpoint_writes": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "kind": "r",
+        "owner": "rag_owner"
+      },
+      "checkpoints": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "kind": "r",
+        "owner": "rag_owner"
+      }
+    },
+    "schema": {
+      "acl": [
+        "rag_owner:CREATE",
+        "rag_owner:USAGE",
+        "rag_runtime:USAGE"
+      ],
+      "owner": "rag_owner"
+    }
+  },
+  "rag": {
+    "functions": {
+      "fail_stale_ingest_jobs(p_lease_seconds double precision)": {
+        "acl": [
+          "rag_owner:EXECUTE",
+          "rag_runtime:EXECUTE"
+        ],
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "language": "plpgsql",
+        "leakproof": false,
+        "owner": "rag_owner",
+        "parallel": "u",
+        "result": "integer",
+        "security_definer": true,
+        "source": "\nDECLARE\n  n integer;\n  v_lease double precision;\nBEGIN\n  -- NULL and NaN fall back to the floor too (greatest() ignores NULL; NaN would sort above 30).\n  v_lease := greatest(coalesce(nullif(p_lease_seconds, 'NaN'::double precision), 30), 30);\n  UPDATE rag.ingest_jobs\n     SET status = 'failed',\n         error = 'INGEST_INTERRUPTED: the service stopped before this job finished; submit the document again',\n         updated_at = pg_catalog.now(),\n         lease_at = pg_catalog.now()\n   WHERE status IN ('queued','running')\n     AND lease_at <= pg_catalog.now() - pg_catalog.make_interval(secs => v_lease);\n  GET DIAGNOSTICS n = ROW_COUNT;\n  RETURN n;\nEND ",
+        "strict": false,
+        "volatility": "v"
+      }
+    },
+    "relations": {
+      "chunks": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunk_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "text",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "embedding",
+            "not_null": true,
+            "position": 5,
+            "type": "public.vector"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "embedding_model",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "embedding_dim",
+            "not_null": true,
+            "position": 7,
+            "type": "integer"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::jsonb",
+            "generated": "",
+            "identity": "",
+            "name": "metadata",
+            "not_null": true,
+            "position": 8,
+            "type": "jsonb"
+          }
+        ],
+        "constraints": {
+          "chunks_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (public.vector_dims(embedding) = embedding_dim)",
+            "type": "c",
+            "validated": true
+          },
+          "chunks_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, doc_id, chunk_id)",
+            "type": "p",
+            "validated": true
+          },
+          "chunks_tenant_id_doc_id_fkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, doc_id) REFERENCES rag.documents(tenant_id, doc_id) ON DELETE CASCADE",
+            "type": "f",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "chunks_pkey": {
+            "definition": "CREATE UNIQUE INDEX chunks_pkey ON rag.chunks USING btree (tenant_id, doc_id, chunk_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "chunks_search_idx": {
+            "definition": "CREATE INDEX chunks_search_idx ON rag.chunks USING btree (tenant_id, embedding_model, embedding_dim)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "documents": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_user_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "classification",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "source_name",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "embedding_model",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "embedding_dim",
+            "not_null": true,
+            "position": 7,
+            "type": "integer"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunk_count",
+            "not_null": true,
+            "position": 8,
+            "type": "integer"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 9,
+            "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "not_null": true,
+            "position": 10,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "documents_chunk_count_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (chunk_count >= 1)",
+            "type": "c",
+            "validated": true
+          },
+          "documents_classification_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "documents_embedding_dim_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (embedding_dim >= 1 AND embedding_dim <= 16000)",
+            "type": "c",
+            "validated": true
+          },
+          "documents_embedding_model_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (embedding_model <> ''::text)",
+            "type": "c",
+            "validated": true
+          },
+          "documents_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, doc_id)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "documents_pkey": {
+            "definition": "CREATE UNIQUE INDEX documents_pkey ON rag.documents USING btree (tenant_id, doc_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "episodes": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "a",
+            "name": "seq",
+            "not_null": true,
+            "position": 1,
+            "type": "bigint"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "thread_id",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "trace_id",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "question",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "answer",
+            "not_null": true,
+            "position": 7,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 8,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "episodes_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, user_id, trace_id)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "episodes_pkey": {
+            "definition": "CREATE UNIQUE INDEX episodes_pkey ON rag.episodes USING btree (tenant_id, user_id, trace_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "episodes_recent_idx": {
+            "definition": "CREATE INDEX episodes_recent_idx ON rag.episodes USING btree (tenant_id, user_id, seq DESC)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "episodes_seq_seq": {
+        "acl": [
+          "rag_owner:SELECT",
+          "rag_owner:UPDATE",
+          "rag_owner:USAGE",
+          "rag_runtime:USAGE"
+        ],
+        "force_rls": false,
+        "kind": "S",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "rls": false,
+        "sequence": {
+          "cache": 1,
+          "cycle": false,
+          "increment": 1,
+          "max": 9223372036854775807,
+          "min": 1,
+          "owned_by": "episodes.seq (i)",
+          "start": 1,
+          "type": "bigint"
+        }
+      },
+      "eval_examples": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "a",
+            "name": "seq",
+            "not_null": true,
+            "position": 1,
+            "type": "bigint"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "example_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "question",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "relevant_doc_ids",
+            "not_null": true,
+            "position": 5,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reference_answer",
+            "not_null": false,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "source_feedback_id",
+            "not_null": false,
+            "position": 7,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 8,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "eval_examples_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, example_id)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "eval_examples_pkey": {
+            "definition": "CREATE UNIQUE INDEX eval_examples_pkey ON rag.eval_examples USING btree (tenant_id, example_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "eval_examples_source_uq": {
+            "definition": "CREATE UNIQUE INDEX eval_examples_source_uq ON rag.eval_examples USING btree (tenant_id, source_feedback_id) WHERE (source_feedback_id IS NOT NULL)",
+            "primary": false,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "eval_examples_seq_seq": {
+        "acl": [
+          "rag_owner:SELECT",
+          "rag_owner:UPDATE",
+          "rag_owner:USAGE",
+          "rag_runtime:USAGE"
+        ],
+        "force_rls": false,
+        "kind": "S",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "rls": false,
+        "sequence": {
+          "cache": 1,
+          "cycle": false,
+          "increment": 1,
+          "max": 9223372036854775807,
+          "min": 1,
+          "owned_by": "eval_examples.seq (i)",
+          "start": 1,
+          "type": "bigint"
+        }
+      },
+      "feature_flags": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "name",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "enabled",
+            "not_null": true,
+            "position": 2,
+            "type": "boolean"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_by",
+            "not_null": false,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "not_null": true,
+            "position": 4,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "feature_flags_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (name)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "feature_flags_pkey": {
+            "definition": "CREATE UNIQUE INDEX feature_flags_pkey ON rag.feature_flags USING btree (name)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {},
+        "rls": false
+      },
+      "feedback": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "a",
+            "name": "seq",
+            "not_null": true,
+            "position": 1,
+            "type": "bigint"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "feedback_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "trace_id",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "rating",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "comment",
+            "not_null": false,
+            "position": 7,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "corrected_answer",
+            "not_null": false,
+            "position": 8,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "candidate_state",
+            "not_null": false,
+            "position": 9,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reviewed_by",
+            "not_null": false,
+            "position": 10,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reviewed_at",
+            "not_null": false,
+            "position": 11,
+            "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 12,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "feedback_candidate_state_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (candidate_state = ANY (ARRAY['pending_review'::text, 'approved'::text, 'rejected'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "feedback_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, feedback_id)",
+            "type": "p",
+            "validated": true
+          },
+          "feedback_rating_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (rating = ANY (ARRAY['up'::text, 'down'::text]))",
+            "type": "c",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "feedback_pkey": {
+            "definition": "CREATE UNIQUE INDEX feedback_pkey ON rag.feedback USING btree (tenant_id, feedback_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "feedback_state_idx": {
+            "definition": "CREATE INDEX feedback_state_idx ON rag.feedback USING btree (tenant_id, candidate_state, seq)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "feedback_seq_seq": {
+        "acl": [
+          "rag_owner:SELECT",
+          "rag_owner:UPDATE",
+          "rag_owner:USAGE",
+          "rag_runtime:USAGE"
+        ],
+        "force_rls": false,
+        "kind": "S",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "rls": false,
+        "sequence": {
+          "cache": 1,
+          "cycle": false,
+          "increment": 1,
+          "max": 9223372036854775807,
+          "min": 1,
+          "owned_by": "feedback.seq (i)",
+          "start": 1,
+          "type": "bigint"
+        }
+      },
+      "ingest_jobs": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT",
+          "rag_runtime:UPDATE"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "job_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "source_name",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "classification",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "not_null": true,
+            "position": 7,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "error",
+            "not_null": false,
+            "position": 8,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunk_count",
+            "not_null": false,
+            "position": 9,
+            "type": "integer"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 10,
+            "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "not_null": true,
+            "position": 11,
+            "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "lease_at",
+            "not_null": true,
+            "position": 12,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "ingest_jobs_classification_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_jobs_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, job_id)",
+            "type": "p",
+            "validated": true
+          },
+          "ingest_jobs_status_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (status = ANY (ARRAY['queued'::text, 'running'::text, 'failed'::text, 'completed'::text]))",
+            "type": "c",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "ingest_jobs_active_idx": {
+            "definition": "CREATE INDEX ingest_jobs_active_idx ON rag.ingest_jobs USING btree (tenant_id) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text]))",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          },
+          "ingest_jobs_lease_idx": {
+            "definition": "CREATE INDEX ingest_jobs_lease_idx ON rag.ingest_jobs USING btree (lease_at) WHERE (status = ANY (ARRAY['queued'::text, 'running'::text]))",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          },
+          "ingest_jobs_pkey": {
+            "definition": "CREATE UNIQUE INDEX ingest_jobs_pkey ON rag.ingest_jobs USING btree (tenant_id, job_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "traces": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "trace_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "thread_id",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "question",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "effective_question",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "retrieved_doc_ids",
+            "not_null": true,
+            "position": 7,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "retrieved_chunk_ids",
+            "not_null": true,
+            "position": 8,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "answer",
+            "not_null": true,
+            "position": 9,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "model_alias",
+            "not_null": true,
+            "position": 10,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "model_id",
+            "not_null": false,
+            "position": 11,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "prompt_version",
+            "not_null": true,
+            "position": 12,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "skill_name",
+            "not_null": false,
+            "position": 13,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "skill_version",
+            "not_null": false,
+            "position": 14,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "execution_modes",
+            "not_null": true,
+            "position": 15,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "citations_verified",
+            "not_null": true,
+            "position": 16,
+            "type": "boolean"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "unknown_citations",
+            "not_null": true,
+            "position": 17,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "origin",
+            "not_null": true,
+            "position": 18,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "max_classification",
+            "not_null": false,
+            "position": 19,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 20,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "traces_max_classification_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (max_classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "traces_origin_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (origin = ANY (ARRAY['api'::text, 'eval'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "traces_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, trace_id)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "traces_pkey": {
+            "definition": "CREATE UNIQUE INDEX traces_pkey ON rag.traces USING btree (tenant_id, trace_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "traces_thread_idx": {
+            "definition": "CREATE INDEX traces_thread_idx ON rag.traces USING btree (tenant_id, thread_id, created_at, trace_id)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      }
+    },
+    "schema": {
+      "acl": [
+        "rag_owner:CREATE",
+        "rag_owner:USAGE",
+        "rag_runtime:USAGE"
+      ],
+      "owner": "rag_owner"
+    }
+  },
+  "server_major": 17
+}
