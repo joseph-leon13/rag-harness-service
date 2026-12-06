@@ -7,11 +7,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Final, Literal, TypedDict
+from typing import Any, Final, Literal, NotRequired, TypedDict
 
 from rag_harness_service.core.security.identity import Classification
 
 DOC_ID_RE: Final = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+PARENT_ID_RE: Final = re.compile(r"^[A-Za-z0-9._#-]{1,160}$")
 
 
 class TurnStatus(StrEnum):
@@ -34,14 +35,39 @@ class ExecutionMode(StrEnum):
     SKILL = "skill"
     EVAL = "eval"
     RETRIEVAL_STALE_EMBEDDINGS = "retrieval_stale_embeddings"
+    RETRIEVAL_HYBRID = "retrieval_hybrid"  # more than one candidate leg ran
+    RETRIEVAL_STALE_ANALYZER = "retrieval_stale_analyzer"  # readable chunks indexed by another one
+    RETRIEVAL_DEGRADED = "retrieval_degraded"  # an optional leg failed; served without it
 
 
 class RetrievedChunk(TypedDict):
     chunk_id: str
     doc_id: str
-    text: str  # already PII-redacted
-    score: float
+    text: str  # already PII-redacted; for a table row: the parent block text
+    score: float  # DENSE COSINE (meaning unchanged: the HITL confidence input)
     classification: str
+    fused_score: NotRequired[float]
+    legs: NotRequired[list[str]]
+    parent_id: NotRequired[str]
+
+
+@dataclass(frozen=True, slots=True)
+class LexicalTerm:
+    key: str  # group key = min(members)
+    members: tuple[str, ...]  # sorted analyzed tokens; more than one only for a synonym group
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifierOccurrence:
+    kind: str
+    value: str  # normalized per the profile's case rule
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParentBlock:
+    parent_id: str  # unique within the document, PARENT_ID_RE
+    text: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +82,13 @@ class ChunkRecord:
     # ModelRoute.model_id that produced `embedding`. Required (keyword-only, no default) so no
     # call site can forget it; search only compares vectors of the same model AND dimension.
     embedding_model: str = field(kw_only=True)
+    # Lexical index data (Phase 3). Only upserts carry `terms` and `identifiers`; chunks returned
+    # by a search have them EMPTY (the stamp and parent_id are kept).
+    analyzer_version: str | None = field(default=None, kw_only=True)
+    terms: Mapping[str, int] = field(default_factory=dict, kw_only=True)  # token -> tf
+    term_count: int | None = field(default=None, kw_only=True)  # == sum(terms.values())
+    identifiers: tuple[IdentifierOccurrence, ...] = field(default=(), kw_only=True)
+    parent_id: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,19 +105,24 @@ class DocumentInfo:
     chunk_count: int
     created_at: datetime
     updated_at: datetime
+    analyzer_version: str | None = None  # the analyzer that indexed the chunks' terms
+    chunker_version: str | None = None  # recorded, never filtered on
 
 
 @dataclass(frozen=True, slots=True)
 class SearchHit:
     chunk: ChunkRecord
-    score: float
+    score: float  # the leg's native score (cosine, BM25, or distinct identifiers matched)
+    dense_score: float | None = None  # cosine to the query; dense search sets it equal to score
 
     def to_retrieved(self) -> RetrievedChunk:
+        # RetrievedChunk.score is ALWAYS the dense cosine (the HITL confidence input), never a
+        # lexical or fused number.
         return RetrievedChunk(
             chunk_id=self.chunk.chunk_id,
             doc_id=self.chunk.doc_id,
             text=self.chunk.text,
-            score=float(self.score),
+            score=float(self.score if self.dense_score is None else self.dense_score),
             classification=self.chunk.classification.value,
         )
 
@@ -133,6 +171,8 @@ class TraceRecord:
     origin: Literal["api", "eval"]
     created_at: datetime
     max_classification: Classification | None = None  # highest classification retrieved
+    retrieval_config_hash: str | None = None
+    retrieval_diagnostics: Mapping[str, Any] | None = None  # RetrievalDiagnostics.to_public()
 
 
 class FeedbackCandidateState(StrEnum):

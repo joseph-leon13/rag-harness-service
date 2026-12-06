@@ -4,6 +4,7 @@ whose name says they are cross-tenant maintenance (never reachable from a reques
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Final
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -19,6 +20,8 @@ from rag_harness_service.models.domain import (
     FeedbackRecord,
     IngestJob,
     JobStatus,
+    LexicalTerm,
+    ParentBlock,
     SearchHit,
     TraceRecord,
 )
@@ -34,6 +37,12 @@ DocumentGuard = Callable[[DocumentInfo | None], None]
 MutationGuard = Callable[[DocumentInfo], None]
 
 
+@dataclass(frozen=True, slots=True)
+class Bm25Params:
+    k1: float
+    b: float
+
+
 class VectorRepository(NulRejectingRepository, ABC):
     @abstractmethod
     async def upsert_document(
@@ -45,11 +54,24 @@ class VectorRepository(NulRejectingRepository, ABC):
         owner_user_id: str,
         source_name: str,
         guard: DocumentGuard | None = None,
+        parents: Sequence[ParentBlock] = (),
+        chunker_version: str | None = None,
     ) -> int:
         """Atomically replace ALL chunks of (tenant_id, doc_id); returns chunks written.
         ValueError, nothing written, if: chunks is empty; a chunk's tenant_id/doc_id differs from
         the arguments; chunk_ids repeat; chunks disagree on classification, embedding_model or
         len(embedding); embedding_model is empty; the dimension is not 1..16000.
+        Lexical data, also ValueError with nothing written, when: chunks disagree on
+        analyzer_version; an analyzer_version or chunker_version is the empty string; a chunk WITH
+        analyzer_version has term_count != sum(terms.values()), a tf < 1 or an empty term; a chunk
+        WITHOUT analyzer_version carries terms, identifiers or a term_count; an identifier has
+        count < 1, an empty kind or value, or repeats a (kind, value) within its chunk; a
+        ParentBlock id does not match PARENT_ID_RE; parent_ids repeat; a chunk's parent_id names no
+        provided ParentBlock; a ParentBlock is referenced by no chunk.
+        Terms, identifiers and parents are replaced atomically with the chunks under the same lock.
+        DocumentInfo.analyzer_version = the chunks' analyzer_version; .chunker_version = the
+        argument. Chunks returned by a search carry EMPTY terms/identifiers (the stamp, term_count
+        and parent_id are kept): only upserts carry them.
         A new document is owned by owner_user_id; a replacement keeps owner and created_at.
         guard runs under the per-(tenant, doc_id) write lock with the existing DocumentInfo (None if
         absent) BEFORE anything changes; whatever it raises propagates and nothing changes."""
@@ -109,6 +131,76 @@ class VectorRepository(NulRejectingRepository, ABC):
     ) -> int:
         """Chunks in READABLE documents embedded with another model or dimension (so invisible to
         search). Never counts unreadable documents: no existence oracle."""
+
+    @abstractmethod
+    async def search_lexical(
+        self,
+        tenant_id: str,
+        terms: Sequence[LexicalTerm],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+        params: Bm25Params,
+    ) -> list[SearchHit]:
+        """BM25 over chunks that are VISIBLE (tenant AND document classification) AND searchable
+        under (embedding_model, len(query_embedding)) AND stamped with analyzer_version. N, avgdl
+        and every df are computed over exactly that set at query time: a document the caller cannot
+        read never changes a score. Terms are deduplicated by key; a group scores as ONE term
+        (tf = sum of member tfs; df = chunks containing any member).
+        score = sum_g idf_g * tf*(k1+1) / (tf + k1*(1 - b + b*len/avgdl)),
+        idf_g = ln(1 + (N - df + 0.5)/(df + 0.5)). Only chunks matching >= 1 term. Order: score
+        desc, chunk_id asc (codepoint). hit.score = BM25; hit.dense_score = cosine to
+        query_embedding (0.0 for a zero vector). top_k <= 0 or no terms -> []."""
+
+    @abstractmethod
+    async def search_identifiers(
+        self,
+        tenant_id: str,
+        values: Sequence[str],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+    ) -> list[SearchHit]:
+        """Exact match of normalized identifier values over the same visible+searchable+stamped
+        set. Order: DISTINCT query values matched desc, total occurrences desc, chunk_id asc.
+        hit.score = distinct matched count; hit.dense_score = cosine."""
+
+    @abstractmethod
+    async def get_parent_blocks(
+        self,
+        tenant_id: str,
+        keys: Sequence[tuple[str, str]],
+        *,
+        allowed_classifications: frozenset[Classification],
+    ) -> dict[tuple[str, str], str]:
+        """(doc_id, parent_id) -> text for READABLE documents only; unknown or unreadable keys are
+        simply absent (no existence oracle)."""
+
+    @abstractmethod
+    async def count_stale_analyzer(
+        self,
+        tenant_id: str,
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        embedding_dim: int,
+        allowed_classifications: frozenset[Classification],
+    ) -> int:
+        """Readable, searchable chunks whose analyzer_version differs (NULL included)."""
+
+    @abstractmethod
+    async def list_document_ids(
+        self, tenant_id: str, *, after: str | None = None, limit: int = 1000
+    ) -> list[str]:
+        """Every doc id (any classification) ascending in CODEPOINT order after `after`, at most
+        `limit` (<= 0 -> []). MAINTENANCE/EVAL ONLY: an existence oracle by design; a source-scan
+        gate allows callers only under evals/."""
 
     @abstractmethod
     async def count(self, tenant_id: str) -> int: ...

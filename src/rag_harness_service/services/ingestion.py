@@ -18,6 +18,7 @@ from rag_harness_service.core.exceptions import (
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.text import NUL, strip_nul
+from rag_harness_service.gateway.embeddings import embedding_identity
 from rag_harness_service.gateway.types import ModelKind, ModelProvider
 from rag_harness_service.models.domain import (
     DOC_ID_RE,
@@ -110,9 +111,9 @@ class IngestionService:
             classification,
         )
         # Fail fast (422) on a misconfigured embedding alias instead of on the job.
-        embedding_model = self._models.resolve(
-            self._settings.embedding_alias, ModelKind.EMBEDDING
-        ).model_id
+        embedding_model = embedding_identity(
+            self._models.resolve(self._settings.embedding_alias, ModelKind.EMBEDDING)
+        )
 
         now = datetime.now(UTC)
         job = IngestJob(

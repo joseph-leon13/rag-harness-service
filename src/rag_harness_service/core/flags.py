@@ -1,7 +1,7 @@
 """Feature flags: allowlisted names, pluggable store, admin-only toggling."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
 from rag_harness_service.core.config import Settings
@@ -16,6 +16,10 @@ class FlagName(StrEnum):
     HITL_LOW_CONFIDENCE = "hitl_low_confidence"
     HISTORY_COMPACTION = "history_compaction"
     LLM_JUDGE = "llm_judge"
+    # Retrieval killswitches: a flag can only turn a stage OFF (it ANDs with the setting).
+    RETRIEVAL_LEXICAL = "retrieval_lexical"
+    RETRIEVAL_IDENTIFIER = "retrieval_identifier"
+    RETRIEVAL_DIVERSITY = "retrieval_diversity"  # near-duplicate drop / per-document cap / MMR
 
 
 class FlagStore(NulRejectingRepository, ABC):
@@ -66,6 +70,14 @@ class FeatureFlags:
         if stored is not None:
             return stored
         return self._defaults.get(name, False)
+
+    async def values(self, names: Iterable[FlagName]) -> dict[FlagName, bool]:
+        """ONE store read (`all()`) for several flags; unset names take their default."""
+        stored = await self._store.all()
+        return {
+            name: stored[name] if name in stored else self._defaults.get(name, False)
+            for name in names
+        }
 
     async def snapshot(self) -> dict[str, bool]:
         return {name.value: await self.is_enabled(name) for name in FlagName}

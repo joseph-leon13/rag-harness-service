@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from rag_harness_service.core.exceptions import ServiceError, UpstreamModelError
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.gateway.embeddings import embedding_identity
 from rag_harness_service.gateway.types import ModelKind
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.models.domain import RetrievedChunk
@@ -36,7 +37,7 @@ async def retrieve_with_diagnostics(
             f"embedding call failed: {type(exc).__name__}", details={"alias": alias}
         ) from exc
 
-    embedding_model = deps.models.resolve(alias, ModelKind.EMBEDDING).model_id
+    embedding_model = embedding_identity(deps.models.resolve(alias, ModelKind.EMBEDDING))
     allowed = identity.readable_classifications()
     hits = await deps.vectors.search(
         identity.tenant_id,

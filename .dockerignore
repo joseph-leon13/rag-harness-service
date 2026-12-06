@@ -11,6 +11,8 @@ secrets/
 .claude/
 .pytest_cache/
 .ruff_cache/
+.cache/
+benchmarks/
 **/__pycache__
 **/*.pyc
 tests/

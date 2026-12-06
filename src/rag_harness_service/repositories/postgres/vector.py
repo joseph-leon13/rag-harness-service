@@ -15,8 +15,19 @@ from pgvector import Vector
 from psycopg.types.json import Jsonb
 
 from rag_harness_service.core.security.identity import Classification
-from rag_harness_service.models.domain import ChunkRecord, DocumentInfo, SearchHit
-from rag_harness_service.repositories.base import DocumentGuard, MutationGuard, VectorRepository
+from rag_harness_service.models.domain import (
+    ChunkRecord,
+    DocumentInfo,
+    LexicalTerm,
+    ParentBlock,
+    SearchHit,
+)
+from rag_harness_service.repositories.base import (
+    Bm25Params,
+    DocumentGuard,
+    MutationGuard,
+    VectorRepository,
+)
 from rag_harness_service.repositories.memory import MAX_EMBEDDING_DIM, _validate_chunks
 
 if TYPE_CHECKING:
@@ -121,8 +132,23 @@ class PostgresVectorRepository(VectorRepository):
         owner_user_id: str,
         source_name: str,
         guard: DocumentGuard | None = None,
+        parents: Sequence[ParentBlock] = (),
+        chunker_version: str | None = None,
     ) -> int:
-        _validate_chunks(tenant_id, doc_id, chunks)
+        _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
+        if (
+            parents
+            or chunker_version is not None
+            or any(
+                chunk.analyzer_version is not None
+                or chunk.terms
+                or chunk.identifiers
+                or chunk.parent_id is not None
+                for chunk in chunks
+            )
+        ):
+            # LOUD stub until Phase 0b adds migration 0003 and its columns: never a silent drop.
+            raise NotImplementedError("phase 0b: lexical data is not stored yet")
         first = chunks[0]
         dim = len(first.embedding)
         rows = [
@@ -273,6 +299,58 @@ class PostgresVectorRepository(VectorRepository):
             )
             row = await cur.fetchone()
         return int(row["n"])
+
+    async def search_lexical(
+        self,
+        tenant_id: str,
+        terms: Sequence[LexicalTerm],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+        params: Bm25Params,
+    ) -> list[SearchHit]:
+        raise NotImplementedError("phase 0b / slice L")
+
+    async def search_identifiers(
+        self,
+        tenant_id: str,
+        values: Sequence[str],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+    ) -> list[SearchHit]:
+        raise NotImplementedError("phase 0b / slice L")
+
+    async def get_parent_blocks(
+        self,
+        tenant_id: str,
+        keys: Sequence[tuple[str, str]],
+        *,
+        allowed_classifications: frozenset[Classification],
+    ) -> dict[tuple[str, str], str]:
+        raise NotImplementedError("phase 0b")
+
+    async def count_stale_analyzer(
+        self,
+        tenant_id: str,
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        embedding_dim: int,
+        allowed_classifications: frozenset[Classification],
+    ) -> int:
+        raise NotImplementedError("phase 0b")
+
+    async def list_document_ids(
+        self, tenant_id: str, *, after: str | None = None, limit: int = 1000
+    ) -> list[str]:
+        raise NotImplementedError("phase 0b")
 
     async def count(self, tenant_id: str) -> int:
         async with self._db.tenant_tx(tenant_id) as cur:

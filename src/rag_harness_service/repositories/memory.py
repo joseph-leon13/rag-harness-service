@@ -4,6 +4,7 @@ Every read and write is tenant-scoped."""
 import asyncio
 import dataclasses
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -16,6 +17,7 @@ from rag_harness_service.core.exceptions import (
 )
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import (
+    PARENT_ID_RE,
     ChunkRecord,
     DocumentInfo,
     EvalExample,
@@ -23,12 +25,16 @@ from rag_harness_service.models.domain import (
     FeedbackRecord,
     IngestJob,
     JobStatus,
+    LexicalTerm,
+    ParentBlock,
     SearchHit,
     TraceRecord,
 )
+from rag_harness_service.repositories import memory_lexical
 from rag_harness_service.repositories.base import (
     INGEST_INTERRUPTED_ERROR,
     MIN_STALE_LEASE_SECONDS,
+    Bm25Params,
     DocumentGuard,
     EvalDatasetRepository,
     FeedbackRepository,
@@ -42,8 +48,75 @@ MAX_EMBEDDING_DIM = 16_000  # pgvector's storage limit for the vector type
 ACTIVE_JOB_STATUSES = (JobStatus.QUEUED, JobStatus.RUNNING)
 
 
-def _validate_chunks(tenant_id: str, doc_id: str, chunks: Sequence[ChunkRecord]) -> None:
+@dataclass(frozen=True, slots=True)
+class _DocEntry:
+    info: DocumentInfo
+    chunks: tuple[ChunkRecord, ...]  # full records: terms and identifiers included
+    parents: tuple[ParentBlock, ...]
+
+
+def _validate_lexical(
+    chunks: Sequence[ChunkRecord], parents: Sequence[ParentBlock], chunker_version: str | None
+) -> None:
+    """The lexical half of the upsert contract (shared with the Postgres repository)."""
+    versions = {chunk.analyzer_version for chunk in chunks}
+    if len(versions) != 1:
+        raise ValueError("chunks of one document must share one analyzer_version")
+    (analyzer_version,) = versions
+    if analyzer_version == "" or chunker_version == "":
+        raise ValueError("analyzer_version and chunker_version must not be the empty string")
+    for chunk in chunks:
+        if analyzer_version is None:
+            if chunk.terms or chunk.identifiers or chunk.term_count is not None:
+                raise ValueError(
+                    "a chunk without analyzer_version must not carry terms, identifiers "
+                    "or term_count"
+                )
+        else:
+            for term, tf in chunk.terms.items():
+                if not term or isinstance(tf, bool) or not isinstance(tf, int) or tf < 1:
+                    raise ValueError("every term needs a non-empty text and an integer tf >= 1")
+            if chunk.term_count != sum(chunk.terms.values()):
+                raise ValueError("term_count must equal sum(terms.values())")
+        seen: set[tuple[str, str]] = set()
+        for occurrence in chunk.identifiers:
+            if not occurrence.kind or not occurrence.value:
+                raise ValueError("an identifier needs a non-empty kind and value")
+            if (
+                isinstance(occurrence.count, bool)
+                or not isinstance(occurrence.count, int)
+                or occurrence.count < 1
+            ):
+                raise ValueError("an identifier count must be an integer >= 1")
+            key = (occurrence.kind, occurrence.value)
+            if key in seen:
+                raise ValueError("an identifier (kind, value) repeats within one chunk")
+            seen.add(key)
+    parent_ids = [parent.parent_id for parent in parents]
+    if not all(PARENT_ID_RE.fullmatch(parent_id) for parent_id in parent_ids):
+        raise ValueError("a parent_id does not match PARENT_ID_RE")
+    if len(set(parent_ids)) != len(parent_ids):
+        raise ValueError("parent_ids must be unique within a document")
+    referenced = {chunk.parent_id for chunk in chunks if chunk.parent_id is not None}
+    if not referenced <= set(parent_ids):
+        raise ValueError("a chunk's parent_id names no provided ParentBlock")
+    if not set(parent_ids) <= referenced:
+        raise ValueError("a ParentBlock is referenced by no chunk")
+
+
+def _validate_chunks(
+    tenant_id: str,
+    doc_id: str,
+    chunks: Sequence[ChunkRecord],
+    parents: Sequence[ParentBlock] = (),
+    chunker_version: str | None = None,
+) -> None:
     """The upsert contract's ValueError rules; runs before any lock so nothing is half-written."""
+    _validate_dense(tenant_id, doc_id, chunks)
+    _validate_lexical(chunks, parents, chunker_version)
+
+
+def _validate_dense(tenant_id: str, doc_id: str, chunks: Sequence[ChunkRecord]) -> None:
     if not chunks:
         raise ValueError("a document needs at least one chunk")
     for chunk in chunks:
@@ -69,11 +142,13 @@ def _validate_chunks(tenant_id: str, doc_id: str, chunks: Sequence[ChunkRecord])
 
 
 class InMemoryVectorRepository(VectorRepository):
-    """dict[tenant][doc_id] -> (DocumentInfo, chunks). A doc_id is only ever addressed inside one
-    tenant. The DocumentInfo is the only source of classification and ownership."""
+    """dict[tenant][doc_id] -> _DocEntry. A doc_id is only ever addressed inside one tenant. The
+    DocumentInfo is the only source of classification and ownership. The entry keeps the FULL
+    chunk records (terms and identifiers included); everything search returns is stripped of them,
+    exactly as a SQL implementation (which never selects postings with a hit) would return it."""
 
     def __init__(self) -> None:
-        self._store: dict[str, dict[str, tuple[DocumentInfo, tuple[ChunkRecord, ...]]]] = {}
+        self._store: dict[str, dict[str, _DocEntry]] = {}
         self._lock = asyncio.Lock()
 
     async def upsert_document(
@@ -85,12 +160,14 @@ class InMemoryVectorRepository(VectorRepository):
         owner_user_id: str,
         source_name: str,
         guard: DocumentGuard | None = None,
+        parents: Sequence[ParentBlock] = (),
+        chunker_version: str | None = None,
     ) -> int:
-        _validate_chunks(tenant_id, doc_id, chunks)
+        _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
         first = chunks[0]
         async with self._lock:
             existing = self._store.get(tenant_id, {}).get(doc_id)
-            existing_info = None if existing is None else existing[0]
+            existing_info = None if existing is None else existing.info
             if guard is not None:
                 guard(existing_info)
             now = datetime.now(UTC)
@@ -107,14 +184,19 @@ class InMemoryVectorRepository(VectorRepository):
                 chunk_count=len(chunks),
                 created_at=now if existing_info is None else existing_info.created_at,
                 updated_at=now,
+                analyzer_version=first.analyzer_version,
+                chunker_version=chunker_version,
             )
-            self._store.setdefault(tenant_id, {})[doc_id] = (info, tuple(chunks))
+            self._store.setdefault(tenant_id, {})[doc_id] = _DocEntry(
+                info, tuple(chunks), tuple(parents)
+            )
+            memory_lexical.index_document(tenant_id, doc_id, chunks)
         return len(chunks)
 
     async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
         async with self._lock:
             entry = self._store.get(tenant_id, {}).get(doc_id)
-            return None if entry is None else entry[0]
+            return None if entry is None else entry.info
 
     async def delete_document(
         self, tenant_id: str, doc_id: str, *, guard: MutationGuard | None = None
@@ -124,9 +206,10 @@ class InMemoryVectorRepository(VectorRepository):
             if entry is None:
                 return 0
             if guard is not None:
-                guard(entry[0])
+                guard(entry.info)
             del self._store[tenant_id][doc_id]
-            return len(entry[1])
+            memory_lexical.remove_document(tenant_id, doc_id)
+            return len(entry.chunks)
 
     async def reclassify_document(
         self,
@@ -140,16 +223,18 @@ class InMemoryVectorRepository(VectorRepository):
             entry = self._store.get(tenant_id, {}).get(doc_id)
             if entry is None:
                 return None
-            info, chunks = entry
             if guard is not None:
-                guard(info)
+                guard(entry.info)
             updated = dataclasses.replace(
-                info, classification=classification, updated_at=datetime.now(UTC)
+                entry.info, classification=classification, updated_at=datetime.now(UTC)
             )
-            self._store[tenant_id][doc_id] = (
-                updated,
-                tuple(
-                    dataclasses.replace(chunk, classification=classification) for chunk in chunks
+            # terms, identifiers, parents and both stamps are untouched: only visibility changes
+            self._store[tenant_id][doc_id] = dataclasses.replace(
+                entry,
+                info=updated,
+                chunks=tuple(
+                    dataclasses.replace(chunk, classification=classification)
+                    for chunk in entry.chunks
                 ),
             )
             return updated
@@ -171,11 +256,11 @@ class InMemoryVectorRepository(VectorRepository):
             # Filter by tenant AND document classification AND (model, dimension) before scoring.
             candidates = [
                 chunk
-                for info, chunks in self._store.get(tenant_id, {}).values()
-                if info.classification in allowed_classifications
-                and info.embedding_model == embedding_model
-                and info.embedding_dim == query.shape[0]
-                for chunk in chunks
+                for entry in self._store.get(tenant_id, {}).values()
+                if entry.info.classification in allowed_classifications
+                and entry.info.embedding_model == embedding_model
+                and entry.info.embedding_dim == query.shape[0]
+                for chunk in entry.chunks
             ]
         hits = []
         for chunk in candidates:
@@ -187,9 +272,95 @@ class InMemoryVectorRepository(VectorRepository):
                 if norm == 0.0 or query_norm == 0.0
                 else float(vector @ query) / (norm * query_norm)
             )
-            hits.append(SearchHit(chunk=chunk, score=score))
+            hits.append(SearchHit(chunk=chunk, score=score, dense_score=score))
         hits.sort(key=lambda hit: (-hit.score, hit.chunk.chunk_id))
-        return hits[:top_k]
+        return [_without_postings(hit) for hit in hits[:top_k]]
+
+    async def search_lexical(
+        self,
+        tenant_id: str,
+        terms: Sequence[LexicalTerm],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+        params: Bm25Params,
+    ) -> list[SearchHit]:
+        async with self._lock:
+            return memory_lexical.search_lexical(
+                self._store.get(tenant_id, {}),
+                terms,
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                query_embedding=query_embedding,
+                allowed_classifications=allowed_classifications,
+                top_k=top_k,
+                params=params,
+            )
+
+    async def search_identifiers(
+        self,
+        tenant_id: str,
+        values: Sequence[str],
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        query_embedding: Sequence[float],
+        allowed_classifications: frozenset[Classification],
+        top_k: int,
+    ) -> list[SearchHit]:
+        async with self._lock:
+            return memory_lexical.search_identifiers(
+                self._store.get(tenant_id, {}),
+                values,
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                query_embedding=query_embedding,
+                allowed_classifications=allowed_classifications,
+                top_k=top_k,
+            )
+
+    async def get_parent_blocks(
+        self,
+        tenant_id: str,
+        keys: Sequence[tuple[str, str]],
+        *,
+        allowed_classifications: frozenset[Classification],
+    ) -> dict[tuple[str, str], str]:
+        async with self._lock:
+            return memory_lexical.get_parent_blocks(
+                self._store.get(tenant_id, {}),
+                keys,
+                allowed_classifications=allowed_classifications,
+            )
+
+    async def count_stale_analyzer(
+        self,
+        tenant_id: str,
+        *,
+        analyzer_version: str,
+        embedding_model: str,
+        embedding_dim: int,
+        allowed_classifications: frozenset[Classification],
+    ) -> int:
+        async with self._lock:
+            return memory_lexical.count_stale_analyzer(
+                self._store.get(tenant_id, {}),
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                embedding_dim=embedding_dim,
+                allowed_classifications=allowed_classifications,
+            )
+
+    async def list_document_ids(
+        self, tenant_id: str, *, after: str | None = None, limit: int = 1000
+    ) -> list[str]:
+        async with self._lock:
+            return memory_lexical.list_document_ids(
+                self._store.get(tenant_id, {}), after=after, limit=limit
+            )
 
     async def count_stale_embeddings(
         self,
@@ -201,15 +372,24 @@ class InMemoryVectorRepository(VectorRepository):
     ) -> int:
         async with self._lock:
             return sum(
-                info.chunk_count
-                for info, _ in self._store.get(tenant_id, {}).values()
-                if info.classification in allowed_classifications
-                and (info.embedding_model, info.embedding_dim) != (embedding_model, embedding_dim)
+                entry.info.chunk_count
+                for entry in self._store.get(tenant_id, {}).values()
+                if entry.info.classification in allowed_classifications
+                and (entry.info.embedding_model, entry.info.embedding_dim)
+                != (embedding_model, embedding_dim)
             )
 
     async def count(self, tenant_id: str) -> int:
         async with self._lock:
-            return sum(info.chunk_count for info, _ in self._store.get(tenant_id, {}).values())
+            return sum(entry.info.chunk_count for entry in self._store.get(tenant_id, {}).values())
+
+
+def _without_postings(hit: SearchHit) -> SearchHit:
+    """A search hit never carries terms or identifiers (only an upsert does)."""
+    chunk = hit.chunk
+    if not chunk.terms and not chunk.identifiers:
+        return hit
+    return dataclasses.replace(hit, chunk=dataclasses.replace(chunk, terms={}, identifiers=()))
 
 
 class InMemoryJobRepository(JobRepository):

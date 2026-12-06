@@ -17,15 +17,9 @@ from rag_harness_service.core.config import (
     CheckpointerKind,
     Environment,
     Settings,
-    StorageBackend,
     get_settings,
 )
-from rag_harness_service.core.flags import (
-    FeatureFlags,
-    FlagStore,
-    InMemoryFlagStore,
-    default_flag_values,
-)
+from rag_harness_service.core.flags import FeatureFlags, default_flag_values
 from rag_harness_service.core.observability import configure_logging
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import IdentityProvider
@@ -35,7 +29,6 @@ from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.gateway.validation import validate_model_aliases
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.harness.graph import build_graph
-from rag_harness_service.harness.memory.episodic import InMemoryEpisodicMemory
 from rag_harness_service.harness.skills.loader import FileSkillLoader
 from rag_harness_service.repositories.base import (
     CheckpointerFactory,
@@ -47,27 +40,12 @@ from rag_harness_service.repositories.base import (
     VectorRepository,
 )
 from rag_harness_service.repositories.checkpoint import build_checkpointer_factory
-from rag_harness_service.repositories.memory import (
-    InMemoryEvalDatasetRepository,
-    InMemoryFeedbackRepository,
-    InMemoryJobRepository,
-    InMemoryTraceRepository,
-    InMemoryVectorRepository,
-)
+from rag_harness_service.repositories.factory import build_repositories
 from rag_harness_service.repositories.postgres.database import PostgresDatabase
-from rag_harness_service.repositories.postgres.flags import PostgresFlagStore
-from rag_harness_service.repositories.postgres.jobs import PostgresJobRepository
-from rag_harness_service.repositories.postgres.records import (
-    PostgresEpisodicMemory,
-    PostgresEvalDatasetRepository,
-    PostgresFeedbackRepository,
-    PostgresTraceRepository,
-)
 from rag_harness_service.repositories.postgres.startup import (
     verify_database,
     verify_database_from_settings,
 )
-from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from rag_harness_service.services.documents import DocumentService
 from rag_harness_service.services.eval import EvalService
 from rag_harness_service.services.feedback import CandidateReviewService, FeedbackService
@@ -99,45 +77,6 @@ class Container:
     database: PostgresDatabase | None  # None under the in-memory backend; the lifespan opens it
 
 
-@dataclass(frozen=True, slots=True)
-class _Repositories:
-    vectors: VectorRepository
-    jobs: JobRepository
-    traces: TraceRepository
-    feedback: FeedbackRepository
-    eval_dataset: EvalDatasetRepository
-    episodic: EpisodicMemoryRepository
-    flag_store: FlagStore
-    database: PostgresDatabase | None
-
-
-def _build_repositories(settings: Settings) -> _Repositories:
-    """The single place the storage backend is chosen."""
-    if settings.storage_backend.value == StorageBackend.POSTGRES.value:
-        database = PostgresDatabase.from_settings(settings)  # pool opens in the lifespan
-        return _Repositories(
-            vectors=PostgresVectorRepository(database),
-            jobs=PostgresJobRepository(database),
-            traces=PostgresTraceRepository(database),
-            feedback=PostgresFeedbackRepository(database),
-            eval_dataset=PostgresEvalDatasetRepository(database),
-            episodic=PostgresEpisodicMemory(database),
-            flag_store=PostgresFlagStore(database),
-            database=database,
-        )
-    eval_dataset = InMemoryEvalDatasetRepository()
-    return _Repositories(
-        vectors=InMemoryVectorRepository(),
-        jobs=InMemoryJobRepository(),
-        traces=InMemoryTraceRepository(),
-        feedback=InMemoryFeedbackRepository(eval_dataset),
-        eval_dataset=eval_dataset,
-        episodic=InMemoryEpisodicMemory(),
-        flag_store=InMemoryFlagStore(),
-        database=None,
-    )
-
-
 def build_container(
     settings: Settings,
     *,
@@ -153,7 +92,7 @@ def build_container(
         failure_threshold=settings.breaker_failure_threshold,
         reset_timeout_s=settings.breaker_reset_seconds,
     )
-    repos = _build_repositories(settings)
+    repos = build_repositories(settings)
     vectors, jobs, traces = repos.vectors, repos.jobs, repos.traces
     eval_dataset, feedback = repos.eval_dataset, repos.feedback
     ingestion = IngestionService(

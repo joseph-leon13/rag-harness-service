@@ -10,7 +10,14 @@ URL = "/api/v1/flags"
 async def test_list_flags_defaults_all_on(rig: ApiRig) -> None:
     response = await rig.client.get(URL, headers=auth_header())
     assert response.json() == {
-        "flags": {"hitl_low_confidence": True, "history_compaction": True, "llm_judge": True}
+        "flags": {
+            "hitl_low_confidence": True,
+            "history_compaction": True,
+            "llm_judge": True,
+            "retrieval_lexical": True,
+            "retrieval_identifier": True,
+            "retrieval_diversity": True,
+        }
     }
 
 

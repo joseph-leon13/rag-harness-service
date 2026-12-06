@@ -20,6 +20,9 @@ wheels/
 .pytest_cache/
 .ruff_cache/
 
+# Eval dataset cache, embedding cache and run directories
+.cache/
+
 # Local dev secrets and compose configuration
 secrets/
 compose.env

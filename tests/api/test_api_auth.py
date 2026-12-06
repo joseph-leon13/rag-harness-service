@@ -72,6 +72,9 @@ async def test_valid_token_is_accepted(rig: ApiRig) -> None:
         "hitl_low_confidence",
         "history_compaction",
         "llm_judge",
+        "retrieval_lexical",
+        "retrieval_identifier",
+        "retrieval_diversity",
     }
 
 
