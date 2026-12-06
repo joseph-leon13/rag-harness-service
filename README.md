@@ -61,11 +61,17 @@ database, the `migrate` one-shot and the app. Published ports are bound to `127.
 Postgres on `55432`, the app on `58000`. Put a TLS-terminating proxy in front for anything else.
 
 **Migrations are an explicit step.** `rag-migrate` (the `migrate` service; `rag-migrate --check`
-exits 1 if anything is pending) applies the numbered SQL files in
-`src/rag_harness_service/migrations/sql/` and the LangGraph checkpointer tables as the owner
-role, under an advisory lock, and refuses a changed checksum of an applied file. The app never
-migrates: it verifies the schema version at startup, refuses to start when behind (run
-`rag-migrate`) and warns when ahead. This keeps DDL-capable credentials out of every app replica.
+exits 1 if anything is pending) applies the Alembic revisions in
+`src/rag_harness_service/migrations/versions/` and then the LangGraph checkpointer tables as the
+owner role, under an advisory lock, one transaction per revision. Revisions are hand-written,
+frozen and forward-only (a downgrade raises); a committed catalog snapshot
+(`tests/fixtures/schema/schema_0002.json`) pins what revisions `0001` and `0002` must build. It
+refuses a database it cannot classify: tables without a revision record, a revision this build
+does not know, or a database left by the earlier numbered-SQL runner (`rag.schema_migrations`;
+recreate such a database, or drop its `rag` and `langgraph` schemas, and migrate again). The app
+never migrates: it verifies the recorded revision (`rag.alembic_version`) at startup, refuses to
+start when behind (run `rag-migrate`) and warns when ahead. This keeps DDL-capable credentials
+out of every app replica.
 
 **Roles.** `rag_owner` owns the schema and is used only by `rag-migrate`. `rag_app` (member of
 `rag_runtime`) is what the app connects as: not a superuser, no `BYPASSRLS`, not a member of an

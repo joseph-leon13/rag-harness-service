@@ -175,7 +175,7 @@ def test_readme_docker_commands_reference_real_files():
     for relative in (
         "scripts/make_dev_secrets.py",
         "compose.env.example",
-        "src/rag_harness_service/migrations/sql/",
+        "src/rag_harness_service/migrations/versions/",
         "docker/postgres/initdb/",
     ):
         assert relative in section, relative

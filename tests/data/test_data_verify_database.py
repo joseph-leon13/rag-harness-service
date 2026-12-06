@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from psycopg.errors import UndefinedTable
+from psycopg.errors import InsufficientPrivilege, UndefinedTable
 
 from rag_harness_service.core.exceptions import ConfigurationError
 from rag_harness_service.repositories.postgres import startup
@@ -32,17 +32,17 @@ class FakeCursor:
 
     async def execute(self, query: str) -> None:
         self._last = query
-        if "schema_migrations" in query and isinstance(self._version, Exception):
+        if "alembic_version" in query and isinstance(self._version, Exception):
             raise self._version
 
     async def fetchone(self) -> dict[str, Any] | None:
-        if "schema_migrations" in self._last:
+        if "alembic_version" in self._last:
             return {"v": self._version}
         return self._catalog
 
 
 class FakeDatabase:
-    def __init__(self, catalog: dict[str, Any] | None = None, version: Any = 1) -> None:
+    def __init__(self, catalog: dict[str, Any] | None = None, version: Any = "0001") -> None:
         self._cursor = FakeCursor(SAFE_ROLE if catalog is None else catalog, version)
 
     @asynccontextmanager
@@ -103,7 +103,7 @@ def test_a_null_owner_check_means_no_tables_yet_and_is_not_a_role_problem() -> N
 async def test_a_safe_role_on_the_current_schema_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(startup, "latest_version", lambda: 1)
 
-    await verify_database(FakeDatabase(version=1))
+    await verify_database(FakeDatabase(version="0001"))
 
 
 async def test_a_missing_catalog_row_is_refused() -> None:
@@ -114,7 +114,7 @@ async def test_a_missing_catalog_row_is_refused() -> None:
         await verify_database(db)
 
 
-@pytest.mark.parametrize("version", [None, 0])
+@pytest.mark.parametrize("version", [None, "0000"])
 async def test_an_empty_ledger_is_behind(version: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(startup, "latest_version", lambda: 1)
 
@@ -136,9 +136,29 @@ async def test_schema_behind_is_refused_and_ahead_only_warns(
 ) -> None:
     monkeypatch.setattr(startup, "latest_version", lambda: 3)
     with pytest.raises(ConfigurationError, match="behind.*found version 2, need 3"):
-        await verify_database(FakeDatabase(version=2))
+        await verify_database(FakeDatabase(version="0002"))
 
     monkeypatch.setattr(startup, "latest_version", lambda: 1)
     with caplog.at_level(logging.WARNING, logger=startup.logger.name):
-        await verify_database(FakeDatabase(version=2))
+        await verify_database(FakeDatabase(version="0002"))
     assert "ahead of this build" in caplog.text
+
+
+@pytest.mark.parametrize("revision", ["abc123", "", "0x1", "2a", "-1", "1_0", "\u0661"])
+async def test_a_non_numeric_recorded_revision_says_to_run_the_migrator(
+    revision: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(startup, "latest_version", lambda: 1)
+
+    with pytest.raises(ConfigurationError, match="not a numbered revision.*rag-migrate"):
+        await verify_database(FakeDatabase(version=revision))
+
+
+async def test_a_version_table_the_app_role_cannot_read_says_to_run_the_migrator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A migrator that stopped before its grants must fail closed, in the same message family."""
+    monkeypatch.setattr(startup, "latest_version", lambda: 1)
+
+    with pytest.raises(ConfigurationError, match="not migrated.*rag-migrate"):
+        await verify_database(FakeDatabase(version=InsufficientPrivilege("denied")))

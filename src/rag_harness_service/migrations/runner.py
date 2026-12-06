@@ -1,56 +1,52 @@
-"""Numbered-SQL migration runner (not alembic: no ORM, and downgrades are not trusted).
+"""The migrator: Alembic revisions under one lock, then the LangGraph tables and the grants.
 
-Connects as the schema OWNER role, serializes concurrent runners on a session advisory lock,
-applies each pending sql/NNNN_name.sql in ONE transaction together with its ledger row, and
-refuses a changed checksum (never edit an applied migration) or a version this build does not
-know. Then it runs the LangGraph checkpointer's own migrations in schema `langgraph` and grants
-the runtime role DML on those tables. The app never runs this: it only verifies the version.
+`migrate` runs as the schema OWNER role. It takes the migration advisory lock, refuses a wrong
+role or a database it cannot classify, creates schema `rag` if missing, upgrades through
+`alembic.command.upgrade` (one transaction per revision, together with its version row), runs the
+LangGraph checkpointer's own setup in schema `langgraph` (library-owned, outside Alembic), and
+grants the runtime role what it needs on the tables Alembic does not own. The app never runs
+this: it only verifies the version.
 """
 
-import hashlib
-import re
+from collections.abc import Collection
 from dataclasses import dataclass
-from importlib import resources
+from pathlib import Path
 from typing import Final
 
 import psycopg
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from alembic.util.exc import CommandError
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg.rows import dict_row
+from sqlalchemy import Connection, text
 
-MIGRATION_LOCK_ID: Final = 7216309115220419413
-LEDGER: Final = "rag.schema_migrations"
+from rag_harness_service import migrations
+from rag_harness_service.migrations.connection import MIGRATION_LOCK_ID, locked_connection
+from rag_harness_service.migrations.versioning import MigrationError, latest_version
+
+__all__ = [
+    "MIGRATION_LOCK_ID",
+    "MigrationError",
+    "MigrationReport",
+    "alembic_config",
+    "checkpointer_target_version",
+    "latest_version",
+    "migrate",
+]
+
 CHECKPOINT_LEDGER: Final = "langgraph.checkpoint_migrations"
 RUNTIME_ROLE: Final = "rag_runtime"
-_FILE_RE: Final = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
-
-_CREATE_LEDGER: Final = """
-CREATE SCHEMA IF NOT EXISTS rag;
-CREATE TABLE IF NOT EXISTS rag.schema_migrations (
-  version integer PRIMARY KEY,
-  name text NOT NULL,
-  sha256 text NOT NULL,
-  applied_at timestamptz NOT NULL DEFAULT now()
-)
-"""
-
-
-class MigrationError(Exception):
-    """A migration refused to run: drift, unknown version, or a malformed migration set."""
-
-
-@dataclass(frozen=True, slots=True)
-class Migration:
-    version: int
-    name: str
-    sha256: str
-    sql: str
+LEGACY_LEDGER: Final = "rag.schema_migrations"
+VERSION_TABLE: Final = "rag.alembic_version"
 
 
 @dataclass(frozen=True, slots=True)
 class MigrationReport:
-    applied: tuple[int, ...]  # applied by THIS run (empty on a dry run)
-    pending: tuple[int, ...]  # still to apply (non-empty only on a dry run)
-    current_version: int  # highest version in the ledger after the run (0 = none)
+    applied: tuple[int, ...]  # revisions applied by THIS run (empty on a dry run)
+    pending: tuple[int, ...]  # revisions still to apply (non-empty only on a dry run)
+    current_version: int  # the recorded revision after the run (0 = none)
     checkpointer_version: int | None  # highest checkpoint_migrations.v, None = not set up
     checkpointer_pending: bool  # the checkpointer has migrations this run did not apply
 
@@ -59,77 +55,123 @@ class MigrationReport:
         return bool(self.pending) or self.checkpointer_pending
 
 
+@dataclass(frozen=True, slots=True)
+class DatabaseState:
+    """What the migrator found in the database, before it changes anything."""
+
+    revisions: tuple[str, ...]  # rows of rag.alembic_version
+    legacy_ledger: bool  # rag.schema_migrations exists (the former numbered-SQL runner)
+    has_tables: bool  # tables in schema rag other than the version table
+
+
 def checkpointer_target_version() -> int:
     return len(PostgresSaver.MIGRATIONS) - 1
 
 
-def parse_migrations(files: dict[str, str]) -> list[Migration]:
-    """Validate a {file name: sql} set: well-formed names, versions exactly 1..N, no duplicates."""
-    found: dict[int, Migration] = {}
-    for file_name, sql in files.items():
-        match = _FILE_RE.fullmatch(file_name)
-        if match is None:
-            raise MigrationError(f"bad migration file name: {file_name!r}")
-        version = int(match.group(1))
-        if version in found:
-            raise MigrationError(f"duplicate migration version {version}")
-        digest = hashlib.sha256(sql.encode("utf-8")).hexdigest()
-        found[version] = Migration(version, match.group(2), digest, sql)
-    expected = list(range(1, len(found) + 1))
-    if sorted(found) != expected:
-        raise MigrationError(f"migration versions must be exactly 1..{len(found)}: {sorted(found)}")
-    return [found[v] for v in expected]
+def alembic_config(connection: Connection) -> Config:
+    """Programmatic Alembic config over the supplied locked connection (no alembic.ini).
+
+    A module-level function so tests can wrap it to add `version_locations`."""
+    config = Config()
+    location = str(Path(migrations.__file__).parent).replace("%", "%%")  # ConfigParser escaping
+    config.set_main_option("script_location", location)
+    config.set_main_option("path_separator", "os")
+    config.attributes["connection"] = connection
+    return config
 
 
-def load_migrations() -> list[Migration]:
-    sql_dir = resources.files("rag_harness_service.migrations") / "sql"
-    files = {
-        entry.name: entry.read_text(encoding="utf-8")
-        for entry in sql_dir.iterdir()
-        if entry.name.endswith(".sql")
-    }
-    return parse_migrations(files)
-
-
-def latest_version() -> int:
-    return len(load_migrations())
-
-
-def _ledger_exists(conn: psycopg.Connection) -> bool:
-    row = conn.execute("SELECT to_regclass(%s) IS NOT NULL", (LEDGER,)).fetchone()
-    return bool(row and row[0])
-
-
-def _read_ledger(conn: psycopg.Connection) -> dict[int, tuple[str, str]]:
-    if not _ledger_exists(conn):
-        return {}
-    rows = conn.execute("SELECT version, name, sha256 FROM rag.schema_migrations").fetchall()
-    return {version: (name, digest) for version, name, digest in rows}
-
-
-def _check_ledger(known: list[Migration], applied: dict[int, tuple[str, str]]) -> None:
-    by_version = {m.version: m for m in known}
-    for version in sorted(applied):
-        migration = by_version.get(version)
-        if migration is None:
+def check_state(state: DatabaseState, known: Collection[str]) -> str | None:
+    """Pure decision: the revision to upgrade from (None = fresh), or a refusal."""
+    if state.legacy_ledger:
+        raise MigrationError(
+            f"{LEGACY_LEDGER} exists: this database was migrated by the former numbered-SQL "
+            "runner and this build does not adopt it; recreate the database (schemas rag and "
+            "langgraph) and run rag-migrate again"
+        )
+    if len(state.revisions) > 1:
+        raise MigrationError(
+            f"{VERSION_TABLE} has {len(state.revisions)} rows (branched history); refusing to guess"
+        )
+    if not state.revisions:
+        if state.has_tables:
             raise MigrationError(
-                f"database has migration {version}, which this build does not know "
-                f"(latest known: {len(known)}); refusing to run an older build against it"
+                "schema rag has tables without a revision record; refusing to guess"
             )
-        name, digest = applied[version]
-        if digest != migration.sha256 or name != migration.name:
-            raise MigrationError(
-                f"migration {version} ({name}) was edited after it was applied "
-                "(checksum or name changed); add a new migration instead"
-            )
-
-
-def _checkpointer_version(conn: psycopg.Connection) -> int | None:
-    row = conn.execute("SELECT to_regclass(%s) IS NOT NULL", (CHECKPOINT_LEDGER,)).fetchone()
-    if not (row and row[0]):
         return None
-    row = conn.execute("SELECT max(v) FROM langgraph.checkpoint_migrations").fetchone()
-    return row[0] if row and row[0] is not None else None
+    (revision,) = state.revisions
+    if revision not in known:
+        raise MigrationError(
+            f"database has revision {revision}, which this build does not know; "
+            "refusing to run an older build against it"
+        )
+    return revision
+
+
+def _ordinal(revision: str | None) -> int:
+    if revision is None:
+        return 0
+    if not revision.isdecimal():
+        raise MigrationError(f"revision {revision!r} is not a numbered revision")
+    return int(revision)
+
+
+def _resolve_target(script: ScriptDirectory, target: str) -> int:
+    known = {s.revision for s in script.walk_revisions()}
+    if target == "head":
+        try:
+            head = script.get_current_head()
+        except CommandError as exc:
+            raise MigrationError(f"revision history is not linear: {exc}") from exc
+        if head is None:
+            raise MigrationError("this build has no revisions")
+        return _ordinal(head)
+    if target not in known:
+        raise MigrationError(f"unknown target revision {target!r}")
+    return _ordinal(target)
+
+
+def _scalar_bool(connection: Connection, statement: str, **params: str) -> bool:
+    return bool(connection.execute(text(statement), params).scalar())
+
+
+def _read_state(connection: Connection) -> DatabaseState:
+    row = connection.execute(
+        text(
+            "SELECT pg_has_role(current_user, to_regrole(:runtime), 'MEMBER') AS is_runtime, "
+            "to_regclass(:legacy) IS NOT NULL AS legacy, "
+            "to_regclass(:version) IS NOT NULL AS has_version_table"
+        ),
+        {"runtime": RUNTIME_ROLE, "legacy": LEGACY_LEDGER, "version": VERSION_TABLE},
+    ).one()
+    if row.is_runtime:  # NULL (no such role) is falsy
+        raise MigrationError(
+            f"connected as a member of {RUNTIME_ROLE}: run the migrator as the schema owner "
+            "role, never as the app role"
+        )
+    revisions: tuple[str, ...] = ()
+    if row.has_version_table:
+        revisions = tuple(
+            connection.execute(
+                text(f"SELECT version_num FROM {VERSION_TABLE} ORDER BY 1")
+            ).scalars()
+        )
+    has_tables = _scalar_bool(
+        connection,
+        "SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'rag' AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+        "AND c.relname <> 'alembic_version')",
+    )
+    connection.rollback()  # hand Alembic an idle connection
+    return DatabaseState(revisions, bool(row.legacy), has_tables)
+
+
+def _checkpointer_version(connection: Connection) -> int | None:
+    if not _scalar_bool(
+        connection, "SELECT to_regclass(:name) IS NOT NULL", name=CHECKPOINT_LEDGER
+    ):
+        return None
+    value = connection.execute(text("SELECT max(v) FROM langgraph.checkpoint_migrations")).scalar()
+    return None if value is None else int(value)
 
 
 def _setup_checkpointer(conninfo: str) -> None:
@@ -143,48 +185,64 @@ def _setup_checkpointer(conninfo: str) -> None:
         PostgresSaver(conn).setup()
 
 
-def migrate(conninfo: str, *, dry_run: bool = False) -> MigrationReport:
-    """Bring the database to the latest schema (or, with dry_run, only report what is pending)."""
-    known = load_migrations()
-    with psycopg.connect(conninfo, autocommit=True) as conn:
-        conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK_ID,))
-        try:
-            if not dry_run:
-                with conn.transaction():
-                    conn.execute(_CREATE_LEDGER)
-            applied = _read_ledger(conn)
-            _check_ledger(known, applied)
-            pending = [m for m in known if m.version not in applied]
-            if dry_run:
-                version = _checkpointer_version(conn)
-                return MigrationReport(
-                    applied=(),
-                    pending=tuple(m.version for m in pending),
-                    current_version=max(applied, default=0),
-                    checkpointer_version=version,
-                    checkpointer_pending=version is None or version < checkpointer_target_version(),
-                )
-            done: list[int] = []
-            for migration in pending:
-                with conn.transaction():
-                    conn.execute(migration.sql)  # no parameters: multi-statement is legal
-                    conn.execute(
-                        "INSERT INTO rag.schema_migrations (version, name, sha256) "
-                        "VALUES (%s, %s, %s)",
-                        (migration.version, migration.name, migration.sha256),
-                    )
-                done.append(migration.version)
-            _setup_checkpointer(conninfo)
-            conn.execute(
+def _set_exact_ledger_grants(connection: Connection) -> None:
+    """Make the two ledgers' runtime privileges EXACT, so a stray grant cannot persist.
+
+    The app only READS both version ledgers (startup.verify_database, the checkpointer's version
+    check). Only the migrator, as owner, writes them: a runtime-side write to
+    checkpoint_migrations could fake the checkpointer version and make a later setup() skip
+    steps. REVOKE ALL on a table also removes column-level privileges."""
+    app_role = connection.execute(text("SELECT to_regrole('rag_app') IS NOT NULL")).scalar()
+    grantees = f"PUBLIC, {RUNTIME_ROLE}" + (", rag_app" if app_role else "")
+    connection.execute(text(f"REVOKE ALL ON {VERSION_TABLE} FROM {grantees}"))
+    connection.execute(text(f"GRANT SELECT ON {VERSION_TABLE} TO {RUNTIME_ROLE}"))
+    connection.execute(text(f"REVOKE ALL ON {CHECKPOINT_LEDGER} FROM {grantees}"))
+    connection.execute(text(f"GRANT SELECT ON {CHECKPOINT_LEDGER} TO {RUNTIME_ROLE}"))
+
+
+def migrate(conninfo: str, *, dry_run: bool = False, target: str = "head") -> MigrationReport:
+    """Bring the database to `target` (default: the latest) or, with dry_run, only report."""
+    with locked_connection(conninfo) as connection:
+        config = alembic_config(connection)
+        script = ScriptDirectory.from_config(config)
+        target_ordinal = _resolve_target(script, target)
+        state = _read_state(connection)
+        current_revision = check_state(state, {s.revision for s in script.walk_revisions()})
+        current = _ordinal(current_revision)
+        if dry_run:
+            version = _checkpointer_version(connection)
+            connection.rollback()
+            return MigrationReport(
+                applied=(),
+                pending=tuple(range(current + 1, target_ordinal + 1)),
+                current_version=current,
+                checkpointer_version=version,
+                checkpointer_pending=version is None or version < checkpointer_target_version(),
+            )
+        connection.execute(text("CREATE SCHEMA IF NOT EXISTS rag"))
+        connection.commit()
+        if target_ordinal > current:
+            command.upgrade(config, target)
+        connection.commit()
+        _setup_checkpointer(conninfo)
+        connection.execute(
+            text(
                 f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA langgraph "
                 f"TO {RUNTIME_ROLE}"
             )
-            return MigrationReport(
-                applied=tuple(done),
-                pending=(),
-                current_version=len(known),
-                checkpointer_version=_checkpointer_version(conn),
-                checkpointer_pending=False,
-            )
-        finally:
-            conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_LOCK_ID,))
+        )
+        _set_exact_ledger_grants(connection)
+        connection.commit()
+        recorded = connection.execute(
+            text(f"SELECT max(version_num) FROM {VERSION_TABLE}")
+        ).scalar()
+        new = _ordinal(recorded)
+        report = MigrationReport(
+            applied=tuple(range(current + 1, new + 1)),
+            pending=(),
+            current_version=new,
+            checkpointer_version=_checkpointer_version(connection),
+            checkpointer_pending=False,
+        )
+        connection.rollback()
+        return report

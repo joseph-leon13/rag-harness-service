@@ -34,10 +34,7 @@
           "rag_owner:TRIGGER",
           "rag_owner:TRUNCATE",
           "rag_owner:UPDATE",
-          "rag_runtime:DELETE",
-          "rag_runtime:INSERT",
-          "rag_runtime:SELECT",
-          "rag_runtime:UPDATE"
+          "rag_runtime:SELECT"
         ],
         "kind": "r",
         "owner": "rag_owner"

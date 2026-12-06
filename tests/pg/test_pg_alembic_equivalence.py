@@ -1,13 +1,17 @@
-"""E1: the frozen Alembic revisions rebuild exactly the schema the old numbered-SQL runner made.
+"""E2: a fresh database built through the migrator equals the committed golden in full.
 
-Three things must be equal for schema `rag` and for the `langgraph` schema object: the catalog
-snapshot after the old runner, after Alembic revisions 0001 and 0002, and the committed golden
-(tests/fixtures/schema/schema_0002.json). The golden stays after the old runner is gone: it is
-the permanent pin on who may do what (RLS, policies, grants, the SECURITY DEFINER sweep).
+The golden (tests/fixtures/schema/schema_0002.json) was first proven equal to what the former
+numbered-SQL runner produced. It is the permanent pin on who may do what (RLS, policies, grants,
+the SECURITY DEFINER sweep): editing revision 0001 or 0002 changes a name, a default, a policy or
+the stored function body and fails here. It includes schema `langgraph` (the checkpointer's tables
+and the migrator's grants on them). Ledger relations are excluded from the snapshot by name; the
+grant on rag.alembic_version is asserted in test_pg_migrations.py.
 Destructive: each test drops schemas rag and langgraph (pg_rebuilt restores them afterwards).
 """
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +21,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
-from sqlalchemy.pool import NullPool
 
 from rag_harness_service import migrations
-from rag_harness_service.migrations.runner import migrate
-from tests.pgcatalog import diff_snapshots, drop_owned_schemas, snapshot
+from rag_harness_service.migrations.connection import make_engine
+from rag_harness_service.migrations.runner import MigrationReport, alembic_config, migrate
+from tests.pgcatalog import diff_snapshots, snapshot
 from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
@@ -33,25 +36,6 @@ FUNCTION = "fail_stale_ingest_jobs"
 
 def load_golden() -> dict[str, Any]:
     return json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
-
-
-def alembic_config(connection: Any) -> Config:
-    config = Config()
-    config.set_main_option("script_location", str(Path(migrations.__file__).parent))
-    config.attributes["connection"] = connection
-    return config
-
-
-def build_with_alembic(admin_url: str, target: str = "0002") -> None:
-    """Upgrade an empty database with Alembic alone (the old runner is not involved)."""
-    engine = create_engine(
-        "postgresql+psycopg://", creator=lambda: psycopg.connect(admin_url), poolclass=NullPool
-    )
-    with engine.connect() as connection:
-        connection.execute(text("CREATE SCHEMA IF NOT EXISTS rag"))
-        connection.commit()  # hand Alembic an idle connection so it owns the transactions
-        command.upgrade(alembic_config(connection), target)
-    engine.dispose()
 
 
 def take_snapshot(admin_url: str) -> dict[str, Any]:
@@ -72,34 +56,58 @@ def test_golden_was_taken_on_this_server_major(pg_migrated: PgUrls) -> None:
     )
 
 
-def test_old_runner_alembic_and_golden_agree(pg_rebuilt: PgUrls) -> None:
+def test_a_fresh_database_built_by_the_migrator_equals_the_golden_in_full(  # E2
+    pg_rebuilt: PgUrls,
+) -> None:
+    migrate(pg_rebuilt.admin, target="0002")
+
+    assert_equal("fresh build vs golden", load_golden(), take_snapshot(pg_rebuilt.admin))
+
+
+def test_the_golden_includes_the_checkpointer_tables_and_their_grants() -> None:
+    golden = load_golden()["langgraph"]
+    assert {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations"} <= set(
+        golden["relations"]
+    )
+    for name, relation in golden["relations"].items():
+        runtime = {acl for acl in relation["acl"] if acl.startswith("rag_runtime:")}
+        if name == "checkpoint_migrations":  # a version ledger: the runtime role only reads it
+            assert runtime == {"rag_runtime:SELECT"}
+        else:
+            assert {"rag_runtime:SELECT", "rag_runtime:INSERT", "rag_runtime:UPDATE"} <= runtime
+
+
+def test_diff_catches_a_runtime_write_grant_on_the_checkpointer_version_ledger() -> None:
     golden = load_golden()
+    mutated = json.loads(json.dumps(golden))
+    ledger = mutated["langgraph"]["relations"]["checkpoint_migrations"]
+    ledger["acl"] = sorted([*ledger["acl"], "rag_runtime:INSERT"])
 
-    migrate(pg_rebuilt.admin)  # the old numbered-SQL runner
-    old = take_snapshot(pg_rebuilt.admin)
-    drop_owned_schemas(pg_rebuilt.admin)
-    build_with_alembic(pg_rebuilt.admin)
-    new = take_snapshot(pg_rebuilt.admin)
+    lines = diff_snapshots(golden, mutated)
 
-    assert_equal("rag: old runner vs golden", golden["rag"], old["rag"])
-    assert_equal("rag: alembic vs golden", golden["rag"], new["rag"])
-    assert_equal("rag: alembic vs old runner", old["rag"], new["rag"])
-    # Alembic does not run the checkpointer's own setup (that is the migrator's job), so only the
-    # schema object itself is comparable here; the whole golden is compared once the migrator
-    # drives Alembic.
-    assert_equal(
-        "langgraph schema: old runner", golden["langgraph"]["schema"], old["langgraph"]["schema"]
-    )
-    assert_equal(
-        "langgraph schema: alembic", golden["langgraph"]["schema"], new["langgraph"]["schema"]
-    )
-    assert_equal("langgraph relations: old runner", golden["langgraph"], old["langgraph"])
-    assert_equal("extensions and default ACLs", golden["extensions"], new["extensions"])
-    assert new["default_acl"] == golden["default_acl"] == []
+    assert lines
+    assert all(line.startswith("langgraph.relations.checkpoint_migrations.acl") for line in lines)
+
+
+def test_concurrent_first_runs_apply_each_revision_once_and_end_at_the_golden(  # U4
+    pg_rebuilt: PgUrls,
+) -> None:
+    barrier = threading.Barrier(2)
+
+    def run() -> MigrationReport:
+        barrier.wait(timeout=30)
+        return migrate(pg_rebuilt.admin, target="0002")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(run), pool.submit(run)]
+        reports = [future.result(timeout=120) for future in futures]
+
+    assert sorted(report.applied for report in reports) == [(), (1, 2)]
+    assert_equal("after two concurrent runs", load_golden(), take_snapshot(pg_rebuilt.admin))
 
 
 def test_alembic_records_the_head_revision_in_the_rag_schema(pg_rebuilt: PgUrls) -> None:
-    build_with_alembic(pg_rebuilt.admin)
+    migrate(pg_rebuilt.admin, target="0002")
     with psycopg.connect(pg_rebuilt.admin) as conn:
         rows = conn.execute("SELECT version_num FROM rag.alembic_version").fetchall()
     assert rows == [("0002",)]
@@ -107,7 +115,7 @@ def test_alembic_records_the_head_revision_in_the_rag_schema(pg_rebuilt: PgUrls)
 
 def test_stopping_at_0001_is_detected_as_different_from_the_golden(pg_rebuilt: PgUrls) -> None:
     """The comparison can fail: 0001 alone still has the old two-argument sweep function."""
-    build_with_alembic(pg_rebuilt.admin, "0001")
+    migrate(pg_rebuilt.admin, target="0001")
     lines = diff_snapshots(load_golden()["rag"], take_snapshot(pg_rebuilt.admin)["rag"])
     assert lines, "0001 and 0002 produced the same schema: the golden cannot see the hardening"
     assert all(line.startswith("functions.") for line in lines), lines
@@ -115,12 +123,8 @@ def test_stopping_at_0001_is_detected_as_different_from_the_golden(pg_rebuilt: P
 
 
 def test_downgrade_is_refused_and_leaves_the_database_untouched(pg_rebuilt: PgUrls) -> None:
-    build_with_alembic(pg_rebuilt.admin)
-    engine = create_engine(
-        "postgresql+psycopg://",
-        creator=lambda: psycopg.connect(pg_rebuilt.admin),
-        poolclass=NullPool,
-    )
+    migrate(pg_rebuilt.admin, target="0002")
+    engine = make_engine(pg_rebuilt.admin)
     with engine.connect() as connection:
         with pytest.raises(NotImplementedError, match="forward-only"):
             command.downgrade(alembic_config(connection), "0001")

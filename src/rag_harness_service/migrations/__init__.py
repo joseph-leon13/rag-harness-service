@@ -1,1 +1,1 @@
-"""Explicit, numbered-SQL schema migrations (rag-migrate). See runner.py."""
+"""Schema migrations: Alembic revisions behind the rag-migrate entry point. See runner.py."""

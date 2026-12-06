@@ -13,7 +13,7 @@ from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
 
-UNSCOPED_TABLES = {"feature_flags", "schema_migrations"}
+UNSCOPED_TABLES = {"feature_flags", "alembic_version"}
 TENANT_TABLES = {
     "documents",
     "chunks",

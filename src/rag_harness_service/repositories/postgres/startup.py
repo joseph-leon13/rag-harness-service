@@ -8,10 +8,10 @@ owner role would silently read every tenant's rows. The checks never log or retu
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
-from psycopg.errors import UndefinedTable
+from psycopg.errors import InsufficientPrivilege, UndefinedTable
 
 from rag_harness_service.core.exceptions import ConfigurationError
-from rag_harness_service.migrations.runner import latest_version
+from rag_harness_service.migrations.versioning import latest_version
 
 if TYPE_CHECKING:
     from rag_harness_service.core.config import Settings
@@ -78,11 +78,17 @@ async def verify_database(db: "PostgresDatabase") -> None:
     expected = latest_version()
     try:
         async with db.global_tx() as cur:
-            await cur.execute("SELECT max(version) AS v FROM rag.schema_migrations")
+            await cur.execute("SELECT max(version_num) AS v FROM rag.alembic_version")
             row = await cur.fetchone()
-    except UndefinedTable as exc:
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        # InsufficientPrivilege: a migrator that stopped before its grants. Fail closed.
         raise ConfigurationError("database schema is not migrated: run rag-migrate") from exc
-    found = row["v"] if row and row["v"] is not None else 0
+    recorded = row["v"] if row else None
+    if recorded is not None and not (recorded.isascii() and recorded.isdecimal()):
+        raise ConfigurationError(
+            f"database schema revision {recorded!r} is not a numbered revision: run rag-migrate"
+        )
+    found = int(recorded) if recorded is not None else 0
     if found < expected:
         raise ConfigurationError(
             f"database schema is behind this build (found version {found}, need {expected}): "

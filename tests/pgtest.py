@@ -14,7 +14,9 @@ from rag_harness_service.repositories.postgres.database import PostgresDatabase
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-LEDGER_TABLES = frozenset({"schema_migrations", "checkpoint_migrations"})
+# Truncating alembic_version would brick the database: the migrator refuses tables that have no
+# revision record (tests/pg/test_pg_migrations.py pins that truncate_all keeps the row).
+LEDGER_TABLES = frozenset({"alembic_version", "checkpoint_migrations"})
 TRUNCATED_SCHEMAS = ("rag", "langgraph")
 # Held by every pytest session that uses the test database for its whole lifetime. Postgres tests
 # TRUNCATE shared tables, so two pytest processes running at once (parallel builders, a watcher
@@ -60,7 +62,7 @@ def load_pg_urls() -> PgUrls | None:
 
 
 def truncate_all(admin_url: str) -> None:
-    """Empty every rag/langgraph table except the two migration ledgers (identity restarted)."""
+    """Empty every rag/langgraph table except the migration ledgers (identity restarted)."""
     assert_safe_test_url(admin_url)
     with psycopg.connect(admin_url, autocommit=True) as conn:
         rows = conn.execute(
