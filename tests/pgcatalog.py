@@ -205,6 +205,37 @@ def snapshot(conn: psycopg.Connection) -> dict[str, Any]:
     return json.loads(json.dumps(result))  # one canonical JSON-able form (lists, no tuples)
 
 
+STRUCTURAL_PARTS: Final = (
+    "kind",
+    "persistence",
+    "options",
+    "columns",
+    "constraints",
+    "indexes",
+    "sequence",
+)
+
+
+def snapshot_structure(conn: psycopg.Connection, schema: str) -> dict[str, Any]:
+    """The structural subset of one schema: per relation its kind, persistence (UNLOGGED), storage
+    options, columns, constraints, indexes and sequence settings (no owners, ACLs, RLS,
+    policies or functions).
+
+    Runs inside the caller's transaction, so it can read a scratch schema built and not yet
+    committed on the same session (the drift test compares `metadata.create_all` output with the
+    migrated schema this way). Deparsed text is schema-qualified; the caller maps the scratch
+    schema name back."""
+    with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("SET LOCAL search_path = pg_catalog")
+        rows = cur.execute(_RELATION_SQL, ([schema], sorted(LEDGER_RELATIONS))).fetchall()
+        relations = {row["name"]: _relation(cur, row, full=True) for row in rows}
+    structure = {
+        name: {part: record[part] for part in STRUCTURAL_PARTS if part in record}
+        for name, record in relations.items()
+    }
+    return json.loads(json.dumps(structure))
+
+
 def diff_snapshots(expected: Any, actual: Any, path: str = "") -> list[str]:
     """One line per difference, named by path (`rag.chunks.constraints.x: expected .., got ..`)."""
     if isinstance(expected, dict) and isinstance(actual, dict):

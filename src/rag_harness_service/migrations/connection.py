@@ -37,6 +37,9 @@ class MigrationSettings(BaseSettings):
         secrets_dir=secrets_dir_from_env(),
         extra="ignore",
         env_ignore_empty=True,
+        # A refused configuration must never print the raw input: pydantic would show the secret
+        # file's content (DATABASE_PASSWORD) as a plain string in the validation error.
+        hide_input_in_errors=True,
     )
 
     database_url: str

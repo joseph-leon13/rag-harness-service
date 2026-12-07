@@ -69,3 +69,54 @@ select = ["E", "F", "I", "B", "UP", "ASYNC"]
 [tool.ruff.lint.per-file-ignores]
 # Frozen revisions carry SQL text (the sweep function body) that must not be rewrapped.
 "src/rag_harness_service/migrations/versions/*.py" = ["E501"]
+
+[tool.importlinter]
+root_package = "rag_harness_service"
+include_external_packages = true
+# versions/ has no __init__.py and its files are named 0001_init.py, so grimp does not see it (it
+# analyzes the 8 other migrations modules); Alembic loads revisions by path. The AST gates in
+# tests/data/test_data_migration_revisions.py cover them instead.
+
+[[tool.importlinter.contracts]]
+id = "C1"
+name = "SQLAlchemy and Alembic are confined to the migrations package"
+type = "forbidden"
+source_modules = ["rag_harness_service"]
+forbidden_modules = ["sqlalchemy", "alembic"]
+ignore_imports = [
+    "rag_harness_service.migrations.** -> sqlalchemy",
+    "rag_harness_service.migrations.** -> alembic",
+]
+
+[[tool.importlinter.contracts]]
+id = "C2"
+name = "The app reaches the migrations package only through migrations.versioning"
+type = "forbidden"
+# Every top-level module and package except migrations itself. The sources are listed rather than
+# given as the root package because import-linter finds nothing when a forbidden module sits inside
+# its own source package. tests/data/test_data_import_contracts.py fails when a new top-level module
+# is missing from this list.
+source_modules = [
+    "rag_harness_service.api",
+    "rag_harness_service.container",
+    "rag_harness_service.core",
+    "rag_harness_service.domain_profile",
+    "rag_harness_service.evals",
+    "rag_harness_service.gateway",
+    "rag_harness_service.harness",
+    "rag_harness_service.main",
+    "rag_harness_service.models",
+    "rag_harness_service.pipelines",
+    "rag_harness_service.repositories",
+    "rag_harness_service.retrieval",
+    "rag_harness_service.schemas",
+    "rag_harness_service.services",
+]
+forbidden_modules = [
+    "rag_harness_service.migrations.runner",
+    "rag_harness_service.migrations.cli",
+    "rag_harness_service.migrations.connection",
+    "rag_harness_service.migrations.schema",
+    "rag_harness_service.migrations.adoption",
+    "rag_harness_service.migrations.env",
+]

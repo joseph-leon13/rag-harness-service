@@ -203,10 +203,16 @@ def _run_env(config: Config) -> None:
         script.run_env()
 
 
-def test_env_refuses_a_missing_connection() -> None:
+def test_env_refuses_when_no_connection_is_supplied_and_no_settings_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The raw alembic command line supplies no connection; without MIGRATION_* settings it must
+    refuse rather than guess a database (the authoring fallback is in test_pg_schema_drift.py)."""
+    monkeypatch.delenv("MIGRATION_DATABASE_URL", raising=False)
+    monkeypatch.delenv("RAG_SECRETS_DIR", raising=False)
     config = Config()
     config.set_main_option("script_location", str(Path(migrations.__file__).parent))
-    with pytest.raises(RuntimeError, match="no connection supplied"):
+    with pytest.raises(RuntimeError, match="no connection supplied.*MIGRATION_DATABASE_URL"):
         _run_env(config)
 
 

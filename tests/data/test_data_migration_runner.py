@@ -1,6 +1,5 @@
 """Migrator decisions and CLI without a database (the Postgres half is tests/pg/)."""
 
-import ast
 from pathlib import Path
 
 import pytest
@@ -170,50 +169,3 @@ def test_the_lock_key_and_driver_are_pinned() -> None:
     engine = connection.make_engine("host=127.0.0.1 port=1")
     assert engine.dialect.driver == "psycopg"  # explicit driver, no default guessing
     engine.dispose()
-
-
-# --- the revision files: name prefix, id inside the file, contiguity ---
-
-
-def revision_ids_by_file(directory: Path) -> dict[str, str | None]:
-    """{file name: the string assigned to `revision` at module level}, read without importing."""
-    found: dict[str, str | None] = {}
-    for path in sorted(directory.glob("*.py")):
-        value = None
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if isinstance(node, ast.Assign) and [
-                t.id for t in node.targets if isinstance(t, ast.Name)
-            ] == ["revision"]:
-                value = ast.literal_eval(node.value)
-        found[path.name] = value
-    return found
-
-
-def revision_id_problems(directory: Path) -> list[str]:
-    ids = revision_ids_by_file(directory)
-    problems = [
-        f"{name}: file prefix {name[:4]} but revision id {revision!r}"
-        for name, revision in ids.items()
-        if revision != name[:4]
-    ]
-    prefixes = sorted(int(name[:4]) for name in ids)
-    if prefixes != list(range(1, len(prefixes) + 1)):
-        problems.append(f"ids are not contiguous from 0001: {prefixes}")
-    return problems
-
-
-def test_every_packaged_revision_id_matches_its_file_prefix_and_ids_are_contiguous() -> None:
-    assert revision_id_problems(VERSIONS_DIR) == []
-
-
-def test_the_revision_id_gate_catches_a_mismatch_and_a_gap(tmp_path: Path) -> None:
-    (tmp_path / "0001_a.py").write_text('revision = "0001"\n', encoding="utf-8")
-    (tmp_path / "0002_b.py").write_text('revision = "0003"\n', encoding="utf-8")
-    (tmp_path / "0004_c.py").write_text('revision = "0004"\n', encoding="utf-8")
-    (tmp_path / "0005_d.py").write_text("x = 1\n", encoding="utf-8")
-
-    problems = revision_id_problems(tmp_path)
-
-    assert any("0002_b.py" in p and "'0003'" in p for p in problems)
-    assert any("0005_d.py" in p and "None" in p for p in problems)
-    assert any("not contiguous" in p for p in problems)

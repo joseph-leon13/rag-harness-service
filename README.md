@@ -79,7 +79,20 @@ or policies, so a database edited by hand after the old runner built it would be
 migrated. The full catalog comparison against the golden snapshot runs in the tests only. The app
 never migrates: it verifies the recorded revision (`rag.alembic_version`) at startup, refuses to
 start when behind (run `rag-migrate`) and warns when ahead. This keeps DDL-capable credentials
-out of every app replica.
+out of every app replica. Repositories use psycopg directly; SQLAlchemy Core and Alembic own the
+schema and migrations only (see `docs/adr/0001-alembic-and-sqlalchemy-core.md`).
+
+**Authoring a migration.** Revisions are hand-written: do not use `alembic revision --autogenerate`
+output as is, because it cannot express row-level security, policies, functions or grants, and it
+renders third-party column types that the revision import rules reject. Start from
+`alembic revision --rev-id 000N -m slug` against a database at head (needs `MIGRATION_DATABASE_URL`
+and the owner password; the raw CLI runs read-only), write the DDL by hand with explicit constraint
+and index names, add the matching table to `migrations/schema.py`, and run the drift tests: they
+compare the declared schema with the migrated database, pin the RLS policy on every tenant table, and
+fail on a revision-id gap, a second head, or DDL outside `migrations/`. Never edit a merged revision;
+add a new one. When a revision is released, append its file hash to the frozen list in
+`tests/data/test_data_migration_revisions.py`. A new grant or function body needs a human review: no
+test covers it automatically. Run `uv run lint-imports` for the module boundaries.
 
 **Roles.** `rag_owner` owns the schema and is used only by `rag-migrate`. `rag_app` (member of
 `rag_runtime`) is what the app connects as: not a superuser, no `BYPASSRLS`, not a member of an

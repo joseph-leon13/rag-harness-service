@@ -1,0 +1,219 @@
+"""The declared schema of the `rag` tables: what the revisions must add up to.
+
+Revisions are frozen history; this module is the CURRENT declaration, edited together with every
+new revision. Three gates keep the two equal (tests/pg/test_pg_schema_drift.py): `alembic check`
+(tables, columns, indexes, foreign keys, types, defaults), a structural catalog diff of
+`metadata.create_all` against the migrated database (CHECK expressions, primary keys,
+collations, identity), and an RLS gate derived from `TENANT_COLUMN` below.
+
+Only tables and constraints are declared. Row-level security, policies, grants, the SECURITY
+DEFINER sweep function and the LangGraph tables are not metadata: they live in the revisions
+(and the catalog golden) and are guarded there.
+
+Every constraint and index has an explicit name and the metadata has no naming convention, so no
+name depends on PostgreSQL's naming algorithm or on a convention nobody wrote down. Nothing in
+the application imports this module (the import contracts in pyproject.toml enforce that).
+"""
+
+import sqlalchemy as sa
+from pgvector.sqlalchemy import Vector
+from sqlalchemy.dialects import postgresql
+
+SCHEMA = "rag"
+TENANT_COLUMN = "tenant_id"  # a table with this column is tenant data: it needs RLS
+CLASSIFICATIONS = "('public','internal','confidential','restricted')"
+
+metadata = sa.MetaData(schema=SCHEMA)
+
+
+def _timestamp(name: str, *, nullable: bool = False, server_default=None) -> sa.Column:
+    return sa.Column(
+        name, sa.DateTime(timezone=True), nullable=nullable, server_default=server_default
+    )
+
+
+documents = sa.Table(
+    "documents",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("owner_user_id", sa.Text(), nullable=False),
+    sa.Column("classification", sa.Text(), nullable=False),
+    sa.Column("source_name", sa.Text(), nullable=False),
+    sa.Column("embedding_model", sa.Text(), nullable=False),
+    sa.Column("embedding_dim", sa.Integer(), nullable=False),
+    sa.Column("chunk_count", sa.Integer(), nullable=False),
+    _timestamp("created_at"),
+    _timestamp("updated_at"),
+    sa.PrimaryKeyConstraint("tenant_id", "doc_id", name="documents_pkey"),
+    sa.CheckConstraint(
+        f"classification IN {CLASSIFICATIONS}", name="documents_classification_check"
+    ),
+    sa.CheckConstraint("embedding_model <> ''", name="documents_embedding_model_check"),
+    sa.CheckConstraint("embedding_dim BETWEEN 1 AND 16000", name="documents_embedding_dim_check"),
+    sa.CheckConstraint("chunk_count >= 1", name="documents_chunk_count_check"),
+)
+
+chunks = sa.Table(
+    "chunks",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("chunk_id", sa.Text(collation="C"), nullable=False),  # == Python str order
+    sa.Column("text", sa.Text(), nullable=False),
+    sa.Column("embedding", Vector(), nullable=False),  # untyped: the dimension is per row
+    sa.Column("embedding_model", sa.Text(), nullable=False),
+    sa.Column("embedding_dim", sa.Integer(), nullable=False),
+    sa.Column(
+        "metadata",
+        postgresql.JSONB(),
+        nullable=False,
+        server_default=sa.text("'{}'::jsonb"),
+    ),
+    sa.PrimaryKeyConstraint("tenant_id", "doc_id", "chunk_id", name="chunks_pkey"),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "doc_id"],
+        ["rag.documents.tenant_id", "rag.documents.doc_id"],
+        name="chunks_tenant_id_doc_id_fkey",
+        ondelete="CASCADE",
+    ),
+    sa.CheckConstraint("vector_dims(embedding) = embedding_dim", name="chunks_check"),
+    # NO hnsw/ivfflat index: search is exact (filter-before-rank). A gate test enforces this.
+    sa.Index("chunks_search_idx", "tenant_id", "embedding_model", "embedding_dim"),
+)
+
+ingest_jobs = sa.Table(
+    "ingest_jobs",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("job_id", sa.Text(), nullable=False),
+    sa.Column("user_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("source_name", sa.Text(), nullable=False),
+    sa.Column("classification", sa.Text(), nullable=False),
+    sa.Column("status", sa.Text(), nullable=False),
+    sa.Column("error", sa.Text(), nullable=True),
+    sa.Column("chunk_count", sa.Integer(), nullable=True),
+    _timestamp("created_at"),
+    _timestamp("updated_at"),
+    _timestamp("lease_at", server_default=sa.text("now()")),  # DB clock only
+    sa.PrimaryKeyConstraint("tenant_id", "job_id", name="ingest_jobs_pkey"),
+    sa.CheckConstraint(
+        f"classification IN {CLASSIFICATIONS}", name="ingest_jobs_classification_check"
+    ),
+    sa.CheckConstraint(
+        "status IN ('queued','running','failed','completed')", name="ingest_jobs_status_check"
+    ),
+    sa.Index(
+        "ingest_jobs_active_idx",
+        "tenant_id",
+        postgresql_where=sa.text("status IN ('queued','running')"),
+    ),
+    sa.Index(
+        "ingest_jobs_lease_idx",
+        "lease_at",
+        postgresql_where=sa.text("status IN ('queued','running')"),
+    ),
+)
+
+traces = sa.Table(
+    "traces",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("trace_id", sa.Text(collation="C"), nullable=False),
+    sa.Column("user_id", sa.Text(), nullable=False),
+    sa.Column("thread_id", sa.Text(), nullable=False),
+    sa.Column("question", sa.Text(), nullable=False),
+    sa.Column("effective_question", sa.Text(), nullable=False),
+    sa.Column("retrieved_doc_ids", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("retrieved_chunk_ids", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("answer", sa.Text(), nullable=False),
+    sa.Column("model_alias", sa.Text(), nullable=False),
+    sa.Column("model_id", sa.Text(), nullable=True),
+    sa.Column("prompt_version", sa.Text(), nullable=False),
+    sa.Column("skill_name", sa.Text(), nullable=True),
+    sa.Column("skill_version", sa.Text(), nullable=True),
+    sa.Column("execution_modes", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("citations_verified", sa.Boolean(), nullable=False),
+    sa.Column("unknown_citations", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("origin", sa.Text(), nullable=False),
+    sa.Column("max_classification", sa.Text(), nullable=True),
+    _timestamp("created_at"),
+    sa.PrimaryKeyConstraint("tenant_id", "trace_id", name="traces_pkey"),
+    sa.CheckConstraint("origin IN ('api','eval')", name="traces_origin_check"),
+    sa.CheckConstraint(
+        f"max_classification IN {CLASSIFICATIONS}", name="traces_max_classification_check"
+    ),
+    sa.Index("traces_thread_idx", "tenant_id", "thread_id", "created_at", "trace_id"),
+)
+
+feedback = sa.Table(
+    "feedback",
+    metadata,
+    sa.Column("seq", sa.BigInteger(), sa.Identity(always=True), nullable=False),
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("feedback_id", sa.Text(), nullable=False),
+    sa.Column("user_id", sa.Text(), nullable=False),
+    sa.Column("trace_id", sa.Text(), nullable=False),
+    sa.Column("rating", sa.Text(), nullable=False),
+    sa.Column("comment", sa.Text(), nullable=True),
+    sa.Column("corrected_answer", sa.Text(), nullable=True),
+    sa.Column("candidate_state", sa.Text(), nullable=True),
+    sa.Column("reviewed_by", sa.Text(), nullable=True),
+    _timestamp("reviewed_at", nullable=True),
+    _timestamp("created_at"),
+    sa.PrimaryKeyConstraint("tenant_id", "feedback_id", name="feedback_pkey"),
+    sa.CheckConstraint("rating IN ('up','down')", name="feedback_rating_check"),
+    sa.CheckConstraint(
+        "candidate_state IN ('pending_review','approved','rejected')",
+        name="feedback_candidate_state_check",
+    ),
+    sa.Index("feedback_state_idx", "tenant_id", "candidate_state", "seq"),
+)
+
+eval_examples = sa.Table(
+    "eval_examples",
+    metadata,
+    sa.Column("seq", sa.BigInteger(), sa.Identity(always=True), nullable=False),
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("example_id", sa.Text(), nullable=False),
+    sa.Column("question", sa.Text(), nullable=False),
+    sa.Column("relevant_doc_ids", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("reference_answer", sa.Text(), nullable=True),
+    sa.Column("source_feedback_id", sa.Text(), nullable=True),
+    _timestamp("created_at", server_default=sa.text("now()")),
+    sa.PrimaryKeyConstraint("tenant_id", "example_id", name="eval_examples_pkey"),
+    sa.Index(
+        "eval_examples_source_uq",
+        "tenant_id",
+        "source_feedback_id",
+        unique=True,
+        postgresql_where=sa.text("source_feedback_id IS NOT NULL"),
+    ),
+)
+
+episodes = sa.Table(
+    "episodes",
+    metadata,
+    sa.Column("seq", sa.BigInteger(), sa.Identity(always=True), nullable=False),
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("user_id", sa.Text(), nullable=False),
+    sa.Column("thread_id", sa.Text(), nullable=False),
+    sa.Column("trace_id", sa.Text(), nullable=False),
+    sa.Column("question", sa.Text(), nullable=False),
+    sa.Column("answer", sa.Text(), nullable=False),
+    _timestamp("created_at"),
+    sa.PrimaryKeyConstraint("tenant_id", "user_id", "trace_id", name="episodes_pkey"),
+)
+sa.Index("episodes_recent_idx", episodes.c.tenant_id, episodes.c.user_id, episodes.c.seq.desc())
+
+# Global, not tenant data: no RLS (the RLS gates allowlist it).
+feature_flags = sa.Table(
+    "feature_flags",
+    metadata,
+    sa.Column("name", sa.Text(), nullable=False),
+    sa.Column("enabled", sa.Boolean(), nullable=False),
+    sa.Column("updated_by", sa.Text(), nullable=True),
+    _timestamp("updated_at", server_default=sa.text("now()")),
+    sa.PrimaryKeyConstraint("name", name="feature_flags_pkey"),
+)
