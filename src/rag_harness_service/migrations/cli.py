@@ -45,11 +45,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         # message of an unexpected error can carry anything.
         print(f"rag-migrate: unexpected error: {type(exc).__name__}", file=sys.stderr)
         return EXIT_ERROR
-    print(
+    line = (
         f"schema version {report.current_version}; checkpointer version "
         f"{report.checkpointer_version}; applied {list(report.applied)}; "
         f"pending {list(report.pending)}; checkpointer pending {report.checkpointer_pending}"
     )
+    if report.legacy_adopted:
+        line += "; adopted a database migrated by the former runner"
+    if report.legacy_adoption_pending:
+        line += "; would adopt a database migrated by the former runner"
+    print(line)
     if args.check and report.has_pending:
         return EXIT_PENDING
     return EXIT_OK

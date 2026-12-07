@@ -66,9 +66,17 @@ exits 1 if anything is pending) applies the Alembic revisions in
 owner role, under an advisory lock, one transaction per revision. Revisions are hand-written,
 frozen and forward-only (a downgrade raises); a committed catalog snapshot
 (`tests/fixtures/schema/schema_0002.json`) pins what revisions `0001` and `0002` must build. It
-refuses a database it cannot classify: tables without a revision record, a revision this build
-does not know, or a database left by the earlier numbered-SQL runner (`rag.schema_migrations`;
-recreate such a database, or drop its `rag` and `langgraph` schemas, and migrate again). The app
+refuses a database it cannot classify: tables without a revision record or a revision this build
+does not know. A database left by the earlier numbered-SQL runner (ledger `rag.schema_migrations`)
+is adopted once, in place, and the report line says so: the ledger must hold exactly the known
+rows with their names and checksums and the schema must have exactly the expected relations and
+sweep function; then the matching revision is stamped and the old ledger dropped, under the same
+lock, with no change to the schema or the data (a crash between the two steps heals on the next
+run, and `--check` only reports the pending adoption). Any other legacy ledger (an edited file, an
+unknown, missing or reordered row, an extra object) is refused with the reason, untouched. Adoption
+trusts the ledger plus relation and function names: it does not re-check columns, indexes, grants
+or policies, so a database edited by hand after the old runner built it would be stamped as
+migrated. The full catalog comparison against the golden snapshot runs in the tests only. The app
 never migrates: it verifies the recorded revision (`rag.alembic_version`) at startup, refuses to
 start when behind (run `rag-migrate`) and warns when ahead. This keeps DDL-capable credentials
 out of every app replica.

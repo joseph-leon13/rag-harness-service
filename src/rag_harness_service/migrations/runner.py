@@ -1,7 +1,8 @@
 """The migrator: Alembic revisions under one lock, then the LangGraph tables and the grants.
 
 `migrate` runs as the schema OWNER role. It takes the migration advisory lock, refuses a wrong
-role or a database it cannot classify, creates schema `rag` if missing, upgrades through
+role or a database it cannot classify, adopts a verified legacy database (adoption.py, removable),
+creates schema `rag` if missing, upgrades through
 `alembic.command.upgrade` (one transaction per revision, together with its version row), runs the
 LangGraph checkpointer's own setup in schema `langgraph` (library-owned, outside Alembic), and
 grants the runtime role what it needs on the tables Alembic does not own. The app never runs
@@ -9,7 +10,7 @@ this: it only verifies the version.
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -23,6 +24,7 @@ from psycopg.rows import dict_row
 from sqlalchemy import Connection, text
 
 from rag_harness_service import migrations
+from rag_harness_service.migrations import adoption
 from rag_harness_service.migrations.connection import MIGRATION_LOCK_ID, locked_connection
 from rag_harness_service.migrations.versioning import MigrationError, latest_version
 
@@ -49,10 +51,12 @@ class MigrationReport:
     current_version: int  # the recorded revision after the run (0 = none)
     checkpointer_version: int | None  # highest checkpoint_migrations.v, None = not set up
     checkpointer_pending: bool  # the checkpointer has migrations this run did not apply
+    legacy_adopted: bool = False  # this run adopted a database migrated by the former runner
+    legacy_adoption_pending: bool = False  # dry run: such a database would be adopted
 
     @property
     def has_pending(self) -> bool:
-        return bool(self.pending) or self.checkpointer_pending
+        return bool(self.pending) or self.checkpointer_pending or self.legacy_adoption_pending
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +204,25 @@ def _set_exact_ledger_grants(connection: Connection) -> None:
     connection.execute(text(f"GRANT SELECT ON {CHECKPOINT_LEDGER} TO {RUNTIME_ROLE}"))
 
 
+def _verify_legacy(connection: Connection, state: DatabaseState) -> int:
+    """The hook into adoption: N when a legacy ledger exists and verifies, 0 when there is none.
+
+    Raises MigrationError for a ledger that does not verify, or one that disagrees with a recorded
+    revision (a crash after stamping leaves both, at the same revision). Deleting adoption.py
+    and this function turns a legacy ledger back into check_state's refusal."""
+    if not state.legacy_ledger:
+        return 0
+    adopted = adoption.verify_legacy_ledger(connection)
+    connection.rollback()
+    expected = (adoption.revision_for(adopted),)
+    if state.revisions not in ((), expected):
+        raise MigrationError(
+            f"{LEGACY_LEDGER} lists {adopted} migration(s) but {VERSION_TABLE} records "
+            f"{list(state.revisions)}; refusing to guess"
+        )
+    return adopted
+
+
 def migrate(conninfo: str, *, dry_run: bool = False, target: str = "head") -> MigrationReport:
     """Bring the database to `target` (default: the latest) or, with dry_run, only report."""
     with locked_connection(conninfo) as connection:
@@ -207,8 +230,13 @@ def migrate(conninfo: str, *, dry_run: bool = False, target: str = "head") -> Mi
         script = ScriptDirectory.from_config(config)
         target_ordinal = _resolve_target(script, target)
         state = _read_state(connection)
-        current_revision = check_state(state, {s.revision for s in script.walk_revisions()})
-        current = _ordinal(current_revision)
+        known = {s.revision for s in script.walk_revisions()}
+        legacy_version = _verify_legacy(connection, state)
+        if legacy_version:  # verified: judge the database as the revision it is adopted at
+            state = replace(
+                state, legacy_ledger=False, revisions=(adoption.revision_for(legacy_version),)
+            )
+        current = _ordinal(check_state(state, known))
         if dry_run:
             version = _checkpointer_version(connection)
             connection.rollback()
@@ -218,9 +246,12 @@ def migrate(conninfo: str, *, dry_run: bool = False, target: str = "head") -> Mi
                 current_version=current,
                 checkpointer_version=version,
                 checkpointer_pending=version is None or version < checkpointer_target_version(),
+                legacy_adoption_pending=bool(legacy_version),
             )
         connection.execute(text("CREATE SCHEMA IF NOT EXISTS rag"))
         connection.commit()
+        if legacy_version:
+            adoption.adopt(connection, config, legacy_version)
         if target_ordinal > current:
             command.upgrade(config, target)
         connection.commit()
@@ -243,6 +274,7 @@ def migrate(conninfo: str, *, dry_run: bool = False, target: str = "head") -> Mi
             current_version=new,
             checkpointer_version=_checkpointer_version(connection),
             checkpointer_pending=False,
+            legacy_adopted=bool(legacy_version),
         )
         connection.rollback()
         return report

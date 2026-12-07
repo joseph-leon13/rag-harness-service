@@ -449,38 +449,7 @@ def test_two_version_rows_are_refused(pg_migrated: PgUrls) -> None:  # U8
     assert recorded_revisions(pg_migrated.admin) == [HEAD]
 
 
-def make_legacy_ledger(admin_url: str) -> None:
-    with psycopg.connect(admin_url, autocommit=True) as conn:
-        conn.execute(
-            "CREATE TABLE rag.schema_migrations (version integer PRIMARY KEY, name text NOT NULL, "
-            "sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
-        )
-
-
-@pytest.mark.parametrize("keep_version_table", [False, True])
-def test_a_database_with_the_former_runners_ledger_is_refused_and_left_alone(
-    pg_rebuilt: PgUrls,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    keep_version_table: bool,
-) -> None:
-    migrate(pg_rebuilt.admin)
-    make_legacy_ledger(pg_rebuilt.admin)
-    if not keep_version_table:
-        with psycopg.connect(pg_rebuilt.admin, autocommit=True) as conn:
-            conn.execute("DROP TABLE rag.alembic_version")
-    monkeypatch.setenv("MIGRATION_DATABASE_URL", pg_rebuilt.admin)
-
-    with pytest.raises(MigrationError, match="schema_migrations exists"):
-        migrate(pg_rebuilt.admin)
-    assert cli.main(["--check"]) == cli.EXIT_ERROR
-    assert "schema_migrations exists" in capsys.readouterr().err
-
-    with psycopg.connect(pg_rebuilt.admin) as conn:
-        (documents,) = conn.execute("SELECT to_regclass('rag.documents')").fetchone()
-        (version_table,) = conn.execute("SELECT to_regclass('rag.alembic_version')").fetchone()
-    assert documents is not None
-    assert (version_table is not None) is keep_version_table
+#  The former runner's ledger (adoption, refusals, crash healing): tests/pg/test_pg_adoption.py
 
 
 def test_an_unexpected_error_exits_with_the_error_code_not_the_pending_code(

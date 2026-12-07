@@ -117,6 +117,27 @@ def test_report_has_pending_covers_revisions_and_the_checkpointer() -> None:
     assert not quiet.has_pending
     assert MigrationReport((), (3,), 2, 9, False).has_pending
     assert MigrationReport((), (), 2, None, True).has_pending
+    assert MigrationReport((), (), 2, 9, False, legacy_adoption_pending=True).has_pending
+    assert not MigrationReport((), (), 2, 9, False, legacy_adopted=True).has_pending  # done
+
+
+def test_the_cli_report_line_names_the_adoption(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", "postgresql://u@h/d")
+    for report, fact in (
+        (MigrationReport((), (), 2, 9, False, legacy_adopted=True), "adopted a database"),
+        (
+            MigrationReport((), (), 2, 9, False, legacy_adoption_pending=True),
+            "would adopt a database",
+        ),
+        (MigrationReport((), (), 2, 9, False), None),
+    ):
+        monkeypatch.setattr(cli, "migrate", lambda *args, _r=report, **kwargs: _r)
+        cli.main([])
+        line = capsys.readouterr().out
+        assert line.count("\n") == 1
+        assert (fact in line) if fact else ("adopt" not in line)
 
 
 # --- the CLI ---
