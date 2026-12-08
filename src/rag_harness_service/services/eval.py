@@ -20,11 +20,12 @@ from rag_harness_service.core.exceptions import (
     ConfigurationError,
     InvalidRequestError,
     LimitExceededError,
+    UnknownModelAliasError,
 )
 from rag_harness_service.core.flags import FeatureFlags, FlagName
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
-from rag_harness_service.gateway.types import ModelKind, ModelProvider
+from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.schemas.evals import (
     EvalRunRequest,
     EvalRunResponse,
@@ -140,7 +141,8 @@ class EvalService:
             raise InvalidRequestError(
                 "use_llm_judge needs judge_alias in the request or EVAL_JUDGE_ALIAS in settings"
             )
-        self._models.resolve(alias, ModelKind.CHAT)  # UnknownModelAliasError -> 422
+        if alias not in self._settings.allowed_chat_aliases:
+            raise UnknownModelAliasError("unknown chat alias", details={"alias": alias})
         return alias, self._models.chat(alias, temperature=0.0)
 
     async def _retrieval_only(

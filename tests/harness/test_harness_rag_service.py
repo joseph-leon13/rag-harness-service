@@ -28,6 +28,7 @@ from rag_harness_service.repositories.memory import InMemoryFeedbackRepository
 from rag_harness_service.schemas.feedback import FeedbackRequest
 from rag_harness_service.schemas.rag import QueryRequest, ResumeRequest, RewindRequest
 from rag_harness_service.services.feedback import FeedbackService
+from rag_harness_service.services.rag import answer_model_name
 from tests.harness.conftest import (
     DOC_TEXT,
     HIGH_CONFIDENCE_QUESTION,
@@ -166,7 +167,7 @@ async def test_trace_is_saved_with_all_fields_and_an_episode_is_recorded(stack_f
     assert record.retrieved_doc_ids == ("doc-a",)
     assert record.retrieved_chunk_ids == ("doc-a#00000",)
     assert record.answer == response.answer
-    assert record.model_alias == "smart" and record.model_id == "fake/smart"
+    assert record.model_alias == "smart" and record.model_id is None  # the fake reports no name
     assert re.fullmatch(r"synthesize@[0-9a-f]{12}", record.prompt_version)
     assert record.skill_name is None and record.skill_version is None
     assert record.execution_modes == ("retrieval", "synthesis")
@@ -237,12 +238,53 @@ async def test_unknown_alias_skill_and_bad_thread_id_fail_before_the_graph_runs(
     assert stack.embeddings.query_calls == 0 and stack.synth.calls == []
 
 
+async def test_trace_model_id_is_the_name_the_answer_message_reports(stack_factory):
+    stack = stack_factory(synth_model_name="upstream/model-7")
+    await stack.seed("doc-a", DOC_TEXT)
+    response = await stack.service.query(make_identity(), ask())
+    record = await stack.traces.get("tenant-a", response.trace_id)
+    assert record.model_alias == "smart" and record.model_id == "upstream/model-7"
+
+
+async def test_each_turns_trace_carries_that_turns_model_name(stack_factory):
+    stack = stack_factory(synth_model_name="upstream/model-1")
+    await stack.seed("doc-a", DOC_TEXT)
+    identity = make_identity()
+
+    first = await stack.service.query(identity, ask())
+    stack.synth.model_name = "upstream/model-2"
+    second = await stack.service.query(identity, ask("second question alpha"))
+
+    names = [
+        (await stack.traces.get("tenant-a", response.trace_id)).model_id
+        for response in (first, second)
+    ]
+    assert names == ["upstream/model-1", "upstream/model-2"]
+
+
+@pytest.mark.parametrize("name", [5, None, "", ["a"], {"x": 1}, True])
+def test_a_missing_empty_or_non_string_model_name_is_none(name):
+    message = AIMessage(content="a", response_metadata={"model_name": name})
+
+    assert answer_model_name([message]) is None
+
+
+def test_the_model_name_is_read_from_the_last_ai_message_only():
+    named = AIMessage(content="a", response_metadata={"model_name": "old"})
+    unnamed = AIMessage(content="b")
+
+    assert answer_model_name([HumanMessage(content="q"), named, unnamed]) is None
+    assert answer_model_name([named, HumanMessage(content="q")]) == "old"
+    assert answer_model_name([]) is None
+    assert answer_model_name([HumanMessage(content="q")]) is None
+
+
 async def test_explicit_model_alias_is_used_and_recorded(stack_factory):
     stack = stack_factory()
     await stack.seed("doc-a", DOC_TEXT)
     response = await stack.service.query(make_identity(), ask(model_alias="fast"))
     record = await stack.traces.get("tenant-a", response.trace_id)
-    assert record.model_alias == "fast" and record.model_id == "fake/fast"
+    assert record.model_alias == "fast" and record.model_id is None
     assert len(stack.fast.calls) == 1 and stack.synth.calls == []
 
 

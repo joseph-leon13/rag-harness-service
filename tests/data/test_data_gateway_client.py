@@ -6,7 +6,7 @@ from langchain_aws import BedrockEmbeddings, ChatBedrockConverse
 from langchain_core.embeddings import Embeddings
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
-from rag_harness_service.core.exceptions import UnknownModelAliasError
+from rag_harness_service.core.exceptions import ConfigurationError, UnknownModelAliasError
 from rag_harness_service.gateway.client import GatewayModelProvider, bedrock_client_config
 from rag_harness_service.gateway.types import ModelKind
 from tests.fakes import ScriptedChatModel, make_settings
@@ -81,6 +81,14 @@ def test_embeddings_are_cached_per_alias():
 
     assert isinstance(first, Embeddings)
     assert provider.embeddings("embed") is first
+
+
+def test_the_current_provider_refuses_dimensions_instead_of_dropping_them():
+    provider = GatewayModelProvider(make_settings())
+
+    with pytest.raises(ConfigurationError, match="EMBEDDING_DIMENSIONS"):
+        provider.embeddings("embed", dimensions=8)
+    assert provider.embeddings("embed", dimensions=None) is provider.embeddings("embed")
 
 
 def test_resolve_delegates_to_router():

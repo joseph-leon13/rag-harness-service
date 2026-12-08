@@ -2,6 +2,7 @@
 or dimension is flagged, counted over documents the caller can READ only (no existence oracle),
 and only when the search came back empty."""
 
+import hashlib
 import logging
 
 from rag_harness_service.core.security.identity import Classification
@@ -97,7 +98,7 @@ async def test_another_tenants_stale_chunks_do_not_set_the_flag(stack_factory):
 
 async def test_a_dimension_mismatch_counts_as_stale_even_with_the_same_model(stack_factory):
     stack = stack_factory()
-    await seed_old(stack, "short", model="fake/embed", dim=8)
+    await seed_old(stack, "short", model="embed", dim=8)
 
     result = await retrieve_with_diagnostics(stack.deps, make_identity(), "alpha", top_k=3)
 
@@ -140,7 +141,9 @@ async def test_stale_chunks_are_not_counted_when_hits_exist(stack_factory):
 
 
 async def test_warning_names_tenant_model_and_count_but_no_document_text(stack_factory, caplog):
-    stack = stack_factory()
+    # a document prefix makes the identity differ from the bare alias, so the log line can only
+    # be right if it is built from embedding_identity(spec)
+    stack = stack_factory(embedding_document_prefix="passage: ")
     await seed_old(stack, "old", chunks=2)
 
     with caplog.at_level(logging.WARNING, logger="rag_harness_service.harness.agents"):
@@ -150,7 +153,8 @@ async def test_warning_names_tenant_model_and_count_but_no_document_text(stack_f
     assert len(records) == 1
     message = records[0].getMessage()
     assert "tenant=tenant-a" in message
-    assert "model=fake/embed" in message
+    digest = hashlib.sha256(b"passage: ").hexdigest()[:12]
+    assert f"model=embed|doc={digest})" in message
     assert "2 readable chunk" in message
     assert DOC_TEXT not in message
     assert "old" not in message.replace("another", "")  # no doc ids either

@@ -100,7 +100,7 @@ class Stack:
                     text=text,
                     embedding=vector,
                     classification=classification,
-                    embedding_model="fake/embed",
+                    embedding_model="embed",
                 )
             ],
             owner_user_id="user-1",
@@ -135,6 +135,7 @@ def stack_factory() -> StackFactory:
         synth_responder: Callable[[list[BaseMessage]], str] | None = None,
         fast_responder: Callable[[list[BaseMessage]], str] | None = None,
         synth_fail_with: Exception | None = None,
+        synth_model_name: str | None = None,
         fast_fail_with: Exception | None = None,
         hitl: bool = False,
         saver: BaseCheckpointSaver | None = None,
@@ -143,7 +144,10 @@ def stack_factory() -> StackFactory:
         # HITL is opt-in so unrelated tests never stop at a low-confidence review.
         setting_overrides.setdefault("enable_hitl_low_confidence", hitl)
         settings = make_settings(**setting_overrides)
-        synth_kwargs: dict[str, Any] = {"fail_with": synth_fail_with}
+        synth_kwargs: dict[str, Any] = {
+            "fail_with": synth_fail_with,
+            "model_name": synth_model_name,
+        }
         if synth_responder is not None:
             synth_kwargs["responder"] = synth_responder
         fast_kwargs: dict[str, Any] = {

@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from rag_harness_service.core.exceptions import ServiceError, UpstreamModelError
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
-from rag_harness_service.gateway.embeddings import embedding_identity
-from rag_harness_service.gateway.types import ModelKind
+from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.models.domain import RetrievedChunk
 
@@ -25,8 +24,9 @@ class RetrievalResult:
 async def retrieve_with_diagnostics(
     deps: HarnessDeps, identity: Identity, question: str, *, top_k: int
 ) -> RetrievalResult:
-    alias = deps.settings.embedding_alias
-    embeddings = deps.models.embeddings(alias)
+    spec = deps.settings.embedding_spec
+    alias = spec.alias
+    embeddings = build_embedder(deps.models, spec)
     breaker = deps.breakers.get(f"embed:{alias}")
     try:
         query_vector = await breaker.call(lambda: embeddings.aembed_query(question))
@@ -37,7 +37,7 @@ async def retrieve_with_diagnostics(
             f"embedding call failed: {type(exc).__name__}", details={"alias": alias}
         ) from exc
 
-    embedding_model = embedding_identity(deps.models.resolve(alias, ModelKind.EMBEDDING))
+    embedding_model = embedding_identity(spec)
     allowed = identity.readable_classifications()
     hits = await deps.vectors.search(
         identity.tenant_id,

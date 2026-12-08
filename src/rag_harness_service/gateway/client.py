@@ -10,6 +10,7 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from pydantic import SecretStr
 
 from rag_harness_service.core.config import GatewayBackend, Settings
+from rag_harness_service.core.exceptions import ConfigurationError
 from rag_harness_service.gateway.router import ModelRouter
 from rag_harness_service.gateway.types import ModelKind, ModelRoute
 
@@ -46,7 +47,9 @@ class GatewayModelProvider:
         self._router.resolve(alias, ModelKind.CHAT)
         return self._chat_cached(alias, round(temperature, 3))
 
-    def embeddings(self, alias: str) -> Embeddings:
+    def embeddings(self, alias: str, *, dimensions: int | None = None) -> Embeddings:
+        if dimensions is not None:  # never drop it silently: it is part of the stored identity
+            raise ConfigurationError("EMBEDDING_DIMENSIONS is not supported by this provider")
         self._router.resolve(alias, ModelKind.EMBEDDING)
         return self._embed_cached(alias)
 

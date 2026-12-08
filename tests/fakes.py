@@ -79,6 +79,7 @@ def cite_retrieved_responder(messages: list[BaseMessage]) -> str:
 class ScriptedChatModel(BaseChatModel):
     responder: Callable[[list[BaseMessage]], str] = cite_retrieved_responder
     fail_with: Exception | None = None
+    model_name: str | None = None  # reported as response_metadata["model_name"] when set
     calls: list[list[BaseMessage]] = Field(default_factory=list)
 
     @property
@@ -92,9 +93,9 @@ class ScriptedChatModel(BaseChatModel):
         return self.responder(list(messages))
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=self._respond(messages)))]
-        )
+        metadata = {"model_name": self.model_name} if self.model_name else {}
+        message = AIMessage(content=self._respond(messages), response_metadata=metadata)
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
     def _stream(
         self, messages, stop=None, run_manager=None, **kwargs
@@ -147,6 +148,7 @@ class FakeModelProvider:
             a: ModelKind.EMBEDDING for a in embedding_aliases
         }
         self.requested: list[tuple[str, float | None]] = []
+        self.embedding_dimensions: list[int | None] = []
 
     def resolve(self, alias: str, kind: ModelKind) -> ModelRoute:
         if self._kinds.get(alias) is not kind:
@@ -164,9 +166,10 @@ class FakeModelProvider:
         self.requested.append((alias, temperature))
         return self._chat.get(alias, self._default)
 
-    def embeddings(self, alias: str) -> Embeddings:
+    def embeddings(self, alias: str, *, dimensions: int | None = None) -> Embeddings:
         self.resolve(alias, ModelKind.EMBEDDING)
         self.requested.append((alias, None))
+        self.embedding_dimensions.append(dimensions)
         return self._embeddings
 
 

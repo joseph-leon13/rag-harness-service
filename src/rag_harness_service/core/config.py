@@ -1,14 +1,18 @@
 """Service settings. ENVIRONMENT gates the JWT secret refusal; no credential has a default."""
 
 import os
+import re
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import parse_qsl, urlsplit
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from rag_harness_service.gateway.embeddings import EmbeddingSpec
 
 
 class Environment(StrEnum):
@@ -52,6 +56,9 @@ WEAK_JWT_SECRETS: Final = frozenset(
     }
 )
 MIN_JWT_SECRET_LENGTH: Final = 32
+MAX_EMBEDDING_PREFIX_LENGTH: Final = 512
+# Aliases are ASCII names without spaces; `|` is excluded so an embedding identity cannot collide.
+ALIAS_PATTERN: Final = re.compile(r"[A-Za-z0-9._:-]+")
 DEFAULT_REGION: Final = {
     AwsPartition.COMMERCIAL: "us-east-1",
     AwsPartition.GOVCLOUD: "us-gov-west-1",
@@ -109,6 +116,13 @@ class Settings(BaseSettings):
     chat_alias_synthesis: str = "smart"
     embedding_alias: str = "embed"
     eval_judge_alias: str | None = None
+    # Extra chat aliases a request may name (comma-separated); the three configured chat roles
+    # are always allowed.
+    chat_aliases_allowed: Annotated[tuple[str, ...], NoDecode] = ()
+    # Embedding spec: all four fields are part of the embedding identity (see gateway/embeddings).
+    embedding_dimensions: int | None = Field(default=None, ge=1, le=16000)
+    embedding_query_prefix: str = Field(default="", max_length=MAX_EMBEDDING_PREFIX_LENGTH)
+    embedding_document_prefix: str = Field(default="", max_length=MAX_EMBEDDING_PREFIX_LENGTH)
     model_timeout_seconds: float = Field(default=60.0, gt=0)
     model_max_attempts: int = Field(default=3, ge=1, le=10)
 
@@ -180,6 +194,60 @@ class Settings(BaseSettings):
         if self.bedrock_use_fips is not None:
             return self.bedrock_use_fips
         return self.aws_partition is AwsPartition.GOVCLOUD
+
+    @field_validator("chat_aliases_allowed", mode="before")
+    @classmethod
+    def _split_chat_aliases(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.split(",")
+        if isinstance(value, list | tuple) and all(isinstance(item, str) for item in value):
+            items = tuple(dict.fromkeys(item.strip() for item in value if item.strip()))
+            for item in items:
+                if not ALIAS_PATTERN.fullmatch(item):
+                    raise ValueError(
+                        "CHAT_ALIASES_ALLOWED takes comma-separated alias names (letters, digits, "
+                        f"and . _ : -), not a JSON list or names with spaces; got {item!r}"
+                    )
+            return items
+        return value  # anything else fails the tuple[str, ...] validation
+
+    @field_validator("embedding_alias")
+    @classmethod
+    def _embedding_alias_is_a_plain_name(cls, value: str) -> str:
+        if not ALIAS_PATTERN.fullmatch(value):
+            raise ValueError("EMBEDDING_ALIAS may use only letters, digits, and . _ : -")
+        return value
+
+    @field_validator("embedding_query_prefix", "embedding_document_prefix")
+    @classmethod
+    def _prefix_has_no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("embedding prefixes must not contain the NUL character")
+        return value
+
+    @property
+    def embedding_spec(self) -> "EmbeddingSpec":
+        from rag_harness_service.gateway.embeddings import EmbeddingSpec
+
+        return EmbeddingSpec(
+            alias=self.embedding_alias,
+            dimensions=self.embedding_dimensions,
+            query_prefix=self.embedding_query_prefix,
+            document_prefix=self.embedding_document_prefix,
+        )
+
+    @property
+    def allowed_chat_aliases(self) -> frozenset[str]:
+        """The aliases a request may select: the configured chat roles plus the extras."""
+        roles = (self.chat_alias_fast, self.chat_alias_synthesis, self.eval_judge_alias)
+        return frozenset(alias for alias in (*roles, *self.chat_aliases_allowed) if alias)
+
+    @property
+    def required_aliases(self) -> tuple[str, ...]:
+        """Every alias the service will call, for the Gateway startup check."""
+        chat = (self.chat_alias_fast, self.chat_alias_synthesis, self.eval_judge_alias)
+        aliases = (*chat, *self.chat_aliases_allowed, self.embedding_alias)
+        return tuple(dict.fromkeys(alias for alias in aliases if alias))
 
     @model_validator(mode="after")
     def _validate(self) -> "Settings":

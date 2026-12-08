@@ -139,7 +139,7 @@ async def test_request_judge_alias_overrides_the_configured_one(make_rig: RigFac
     models = FakeModelProvider(
         chat={"judge": configured, "judge2": chosen}, chat_aliases=JUDGE_ALIASES
     )
-    rig = await make_rig(models=models, eval_judge_alias="judge")
+    rig = await make_rig(models=models, eval_judge_alias="judge", chat_aliases_allowed=("judge2",))
     await rig.seed(HIGH_CONFIDENCE_DOC)
     response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias="judge2")
     assert response.json()["judge_alias"] == "judge2"
@@ -153,6 +153,34 @@ async def test_unknown_judge_alias_is_422_before_any_sample_runs(rig: ApiRig) ->
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "UNKNOWN_MODEL_ALIAS"
     assert rig.chat.calls == []  # no sample ran
+
+
+async def test_a_judge_alias_the_provider_serves_but_the_service_does_not_allow_is_422(
+    make_rig: RigFactory,
+) -> None:
+    models = FakeModelProvider(chat_aliases=JUDGE_ALIASES)
+    rig = await make_rig(models=models, eval_judge_alias="judge")
+    await rig.seed(HIGH_CONFIDENCE_DOC)
+    response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias="judge2")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "UNKNOWN_MODEL_ALIAS"
+    assert rig.chat.calls == [] and ("judge2", 0.0) not in rig.models.requested
+
+
+@pytest.mark.parametrize(
+    "alias", [" judge", "judge ", "JUDGE", "Judge", "jud", "judge\u200b", "judge,fast"]
+)
+async def test_the_judge_alias_allowlist_is_an_exact_match(
+    make_rig: RigFactory, alias: str
+) -> None:
+    models = FakeModelProvider(chat_aliases=("fast", "smart", "judge", alias))
+    rig = await make_rig(models=models, eval_judge_alias="judge")
+
+    response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias=alias)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "UNKNOWN_MODEL_ALIAS"
+    assert rig.chat.calls == [] and rig.models.requested == []
 
 
 async def test_judge_without_any_alias_is_422(rig: ApiRig) -> None:

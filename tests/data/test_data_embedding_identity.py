@@ -1,5 +1,6 @@
 """embedding_identity: the one definition of the stored embedding model, used by ingestion,
-retrieval and the stale-embedding log."""
+retrieval and the stale-embedding log. Every spec field must move it, so a model or prompt swap
+cannot silently mix vectors under one identity."""
 
 import dataclasses
 import hashlib
@@ -7,11 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from rag_harness_service.core.config import AwsPartition, GatewayBackend
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
-from rag_harness_service.gateway.embeddings import embedding_identity
-from rag_harness_service.gateway.types import ModelKind, ModelRoute
+from rag_harness_service.gateway.embeddings import EmbeddingSpec, embedding_identity
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
 from rag_harness_service.harness.skills.loader import FileSkillLoader
@@ -20,64 +19,95 @@ from rag_harness_service.services.ingestion import IngestionService
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "rag_harness_service"
-ROUTE = ModelRoute(
-    alias="embed",
-    kind=ModelKind.EMBEDDING,
-    model_id="vendor/model",
-    backend=GatewayBackend.LITELLM,
-    partition=AwsPartition.COMMERCIAL,
-)
+SPEC = EmbeddingSpec(alias="embed-titan-v2")
 
 
-def test_identity_is_the_model_id_when_nothing_changes_the_stored_vectors():
-    assert embedding_identity(ROUTE) == "vendor/model"
-    # the query prefix never touches stored vectors, so it must not move the identity
-    assert embedding_identity(dataclasses.replace(ROUTE, query_prefix="Instruct: x\nQuery:")) == (
-        "vendor/model"
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def test_identity_is_the_alias_when_nothing_else_is_set():
+    assert embedding_identity(SPEC) == "embed-titan-v2"
+    assert embedding_identity(EmbeddingSpec(alias="embed")) == "embed"
+
+
+def test_the_plan_examples_hold():
+    qwen = EmbeddingSpec(alias="embed-qwen3-0.6b", dimensions=512, document_prefix="passage: ")
+
+    assert embedding_identity(qwen) == f"embed-qwen3-0.6b|doc={digest('passage: ')}|dim=512"
+    assert embedding_identity(dataclasses.replace(SPEC, dimensions=512)) == (
+        "embed-titan-v2|dim=512"
     )
-    assert embedding_identity(dataclasses.replace(ROUTE, base_url="http://127.0.0.1:1/v1")) == (
-        "vendor/model"
-    )
-
-
-def test_a_document_prefix_and_a_dimension_each_change_the_identity():
-    prefixed = embedding_identity(dataclasses.replace(ROUTE, document_prefix="passage: "))
-    sized = embedding_identity(dataclasses.replace(ROUTE, dimensions=512))
-    both = embedding_identity(
-        dataclasses.replace(ROUTE, document_prefix="passage: ", dimensions=512)
+    assert embedding_identity(dataclasses.replace(SPEC, document_prefix="passage: ")) == (
+        f"embed-titan-v2|doc={digest('passage: ')}"
     )
 
-    digest = hashlib.sha256(b"passage: ").hexdigest()[:12]
-    assert prefixed == f"vendor/model|doc={digest}"
-    assert sized == "vendor/model|dim=512"
-    assert both == f"vendor/model|doc={digest}|dim=512"
-    assert len({prefixed, sized, both, "vendor/model"}) == 4
 
-
-def test_different_prefixes_and_dimensions_give_different_identities():
-    a = embedding_identity(dataclasses.replace(ROUTE, document_prefix="passage: "))
-    b = embedding_identity(dataclasses.replace(ROUTE, document_prefix="document: "))
-
-    assert a != b
-    assert embedding_identity(dataclasses.replace(ROUTE, dimensions=256)) != embedding_identity(
-        dataclasses.replace(ROUTE, dimensions=512)
+def test_the_exact_identity_strings_are_pinned():
+    full = EmbeddingSpec(
+        alias="embed-x",
+        dimensions=512,
+        query_prefix="query: ",
+        document_prefix="passage: ",
     )
-    assert embedding_identity(dataclasses.replace(ROUTE, dimensions=0)) == "vendor/model|dim=0"
+    query_only = EmbeddingSpec(alias="embed-x", query_prefix="query: ")
+
+    # part order is doc, qry, dim: the stored identity must not change shape between releases
+    assert embedding_identity(full) == (
+        f"embed-x|doc={digest('passage: ')}|qry={digest('query: ')}|dim=512"
+    )
+    assert embedding_identity(query_only) == f"embed-x|qry={digest('query: ')}"
+    assert digest("query: ") == hashlib.sha256(b"query: ").hexdigest()[:12]
 
 
-class PrefixedProvider(FakeModelProvider):
-    """A provider whose embedding route carries a document prefix and a dimension."""
+def test_a_set_zero_dimension_is_still_part_of_the_identity():
+    assert embedding_identity(dataclasses.replace(SPEC, dimensions=0)) == "embed-titan-v2|dim=0"
 
-    def resolve(self, alias, kind):
-        route = super().resolve(alias, kind)
-        if kind is ModelKind.EMBEDDING:
-            return dataclasses.replace(route, document_prefix="passage: ", dimensions=256)
-        return route
+
+CHANGES = {
+    "alias": {"alias": "embed-other"},
+    "dimensions": {"dimensions": 512},
+    "query_prefix": {"query_prefix": "Instruct: x\nQuery:"},
+    "document_prefix": {"document_prefix": "passage: "},
+}
+
+
+@pytest.mark.parametrize("field", sorted(CHANGES))
+def test_changing_each_field_changes_the_identity(field):
+    changed = dataclasses.replace(SPEC, **CHANGES[field])
+
+    assert embedding_identity(changed) != embedding_identity(SPEC)
+
+
+def test_a_different_value_of_each_field_gives_a_different_identity():
+    base = dataclasses.replace(
+        SPEC, dimensions=256, query_prefix="query: ", document_prefix="passage: "
+    )
+    variants = [
+        dataclasses.replace(base, alias="embed-other"),
+        dataclasses.replace(base, dimensions=512),
+        dataclasses.replace(base, query_prefix="q: "),
+        dataclasses.replace(base, document_prefix="document: "),
+    ]
+
+    identities = {embedding_identity(spec) for spec in [base, *variants]}
+
+    assert len(identities) == 5
+
+
+def test_every_spec_field_is_covered_by_a_test_above():
+    assert {field.name for field in dataclasses.fields(EmbeddingSpec)} == set(CHANGES)
 
 
 async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_found():
-    provider = PrefixedProvider(embeddings=HashingEmbeddings(256))
-    settings = make_settings(chunk_size=200, chunk_overlap=20)
+    provider = FakeModelProvider(embeddings=HashingEmbeddings(256))
+    settings = make_settings(
+        chunk_size=200,
+        chunk_overlap=20,
+        embedding_document_prefix="passage: ",
+        embedding_query_prefix="query: ",
+        embedding_dimensions=256,
+    )
     vectors = InMemoryVectorRepository()
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     service = IngestionService(
@@ -98,8 +128,8 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
     await service.wait_idle()
 
     stored = (await vectors.get_document("tenant-a", job.doc_id)).embedding_model
-    expected = embedding_identity(provider.resolve("embed", ModelKind.EMBEDDING))
-    assert stored == expected != "fake/embed"
+    assert stored == embedding_identity(settings.embedding_spec) != "embed"
+    assert provider.embedding_dimensions == [256]  # `dimensions` reaches the provider when set
 
     deps = HarnessDeps(
         settings=settings,
@@ -111,21 +141,88 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
     result = await retrieve_with_diagnostics(deps, identity, "alpha beta gamma delta", top_k=5)
     assert [c["doc_id"] for c in result.chunks] == [job.doc_id]
     assert result.stale_embedding_chunks == 0
+    assert provider.embedding_dimensions == [256, 256]
 
 
-def test_no_call_site_reads_model_id_of_an_embedding_route_directly():
-    offenders = []
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "ModelKind.EMBEDDING" in text and ".model_id" in text:
-            offenders.append(str(path.relative_to(SRC)))
+@pytest.mark.parametrize(
+    "later",
+    [
+        {"embedding_alias": "embed2"},
+        {"embedding_query_prefix": "other: "},
+        {"embedding_document_prefix": "other: "},
+    ],
+)
+async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(later):
+    base = {
+        "chunk_size": 200,
+        "chunk_overlap": 20,
+        "embedding_document_prefix": "passage: ",
+        "embedding_query_prefix": "query: ",
+        "embedding_dimensions": 256,
+    }
+    provider = FakeModelProvider(
+        embeddings=HashingEmbeddings(256), embedding_aliases=("embed", "embed2")
+    )
+    vectors = InMemoryVectorRepository()
+    breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
+    identity = Identity("tenant-a", "alice", Classification.INTERNAL)
+    service = IngestionService(
+        settings=make_settings(**base),
+        vectors=vectors,
+        jobs=InMemoryJobRepository(),
+        models=provider,
+        breakers=breakers,
+    )
+    await service.submit(
+        identity,
+        filename="notes.txt",
+        content=b"alpha beta gamma delta",
+        classification=Classification.INTERNAL,
+        doc_id=None,
+    )
+    await service.wait_idle()
 
-    # gateway/ builds and resolves routes; every other caller must use embedding_identity(route)
-    assert [o for o in offenders if not o.startswith("gateway/")] == []
+    deps = HarnessDeps(
+        settings=make_settings(**{**base, **later}),
+        vectors=vectors,
+        models=provider,
+        breakers=breakers,
+        skills=FileSkillLoader(),
+    )
+    result = await retrieve_with_diagnostics(deps, identity, "alpha beta gamma delta", top_k=5)
+
+    assert result.chunks == []
+    assert result.stale_embedding_chunks > 0
+
+
+def files_calling_the_provider_embeddings(root: Path) -> list[str]:
+    """Every file under `root` that asks a provider for an embedding model directly."""
+    return [
+        str(path.relative_to(root))
+        for path in sorted(root.rglob("*.py"))
+        if "models.embeddings(" in path.read_text(encoding="utf-8")
+    ]
+
+
+def test_the_provider_is_asked_for_embeddings_only_inside_gateway_embeddings():
+    assert files_calling_the_provider_embeddings(SRC) == ["gateway/embeddings.py"]
+
+
+def test_the_scan_sees_a_second_path_in_any_module(tmp_path):
+    package = tmp_path / "services"
+    package.mkdir()
+    (tmp_path / "gateway").mkdir()
+    (tmp_path / "gateway" / "embeddings.py").write_text("x = models.embeddings(a)\n")
+    (package / "rogue.py").write_text("vectors = self._deps.models.embeddings(alias)\n")
+
+    assert files_calling_the_provider_embeddings(tmp_path) == [
+        "gateway/embeddings.py",
+        "services/rogue.py",
+    ]
 
 
 @pytest.mark.parametrize(
     "filename", ["harness/retrieval.py", "harness/agents.py", "services/ingestion.py"]
 )
-def test_the_three_call_sites_import_embedding_identity(filename):
+def test_the_three_call_sites_use_embedding_identity(filename):
     assert "embedding_identity(" in (SRC / filename).read_text(encoding="utf-8")

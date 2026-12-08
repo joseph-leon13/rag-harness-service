@@ -32,12 +32,12 @@ from rag_harness_service.core.exceptions import (
     ThreadAwaitingApprovalError,
     ThreadNotAwaitingApprovalError,
     ThreadNotFoundError,
+    UnknownModelAliasError,
 )
 from rag_harness_service.core.flags import FlagName
 from rag_harness_service.core.observability import log_span, new_trace_id
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Classification, Identity
-from rag_harness_service.gateway.types import ModelKind
 from rag_harness_service.harness.context import (
     APPROVAL_NODE,
     COMPACT_NODE,
@@ -97,6 +97,16 @@ class PreparedTurn:
 
 def unique_in_order(items: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(items))
+
+
+def answer_model_name(messages: Sequence[Any]) -> str | None:
+    """The model the Gateway reports for the answer (the last AI message's
+    `response_metadata["model_name"]`), or None when it reports nothing."""
+    for message in reversed(messages):
+        if isinstance(message, AIMessage):
+            name = message.response_metadata.get("model_name")
+            return name if isinstance(name, str) and name else None
+    return None
 
 
 class RagService:
@@ -231,7 +241,7 @@ class RagService:
         trace_id: str = values["turn_id"]
         now = datetime.now(UTC)
         model_alias: str = values["model_alias"]
-        route = self._deps.models.resolve(model_alias, ModelKind.CHAT)
+        model_id = answer_model_name(values.get("messages", []))
         await self._traces.save(
             TraceRecord(
                 trace_id=trace_id,
@@ -244,7 +254,7 @@ class RagService:
                 retrieved_chunk_ids=tuple(chunk["chunk_id"] for chunk in retrieved),
                 answer=values["answer"],
                 model_alias=model_alias,
-                model_id=route.model_id,
+                model_id=model_id,
                 prompt_version=values["prompt_version"],
                 skill_name=values.get("skill"),
                 skill_version=values.get("skill_version"),
@@ -288,7 +298,8 @@ class RagService:
 
     def _validate_alias(self, alias: str | None) -> str:
         resolved = alias or self._deps.settings.chat_alias_synthesis
-        self._deps.models.resolve(resolved, ModelKind.CHAT)  # UnknownModelAliasError -> 422
+        if resolved not in self._deps.settings.allowed_chat_aliases:
+            raise UnknownModelAliasError("unknown chat alias", details={"alias": resolved})
         return resolved
 
     def _prepare_turn(

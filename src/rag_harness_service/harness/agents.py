@@ -23,7 +23,6 @@ from rag_harness_service.core.exceptions import ConfigurationError, ServiceError
 from rag_harness_service.core.safety import verify_citations
 from rag_harness_service.core.text import find_nul, strip_nul_deep
 from rag_harness_service.gateway.embeddings import embedding_identity
-from rag_harness_service.gateway.types import ModelKind
 from rag_harness_service.harness.context import HarnessContext, HarnessDeps
 from rag_harness_service.harness.memory.compaction import (
     count_units,
@@ -152,9 +151,7 @@ def make_retrieve_node(deps: HarnessDeps):
                 "model/dimension (tenant=%s, model=%s); re-ingest to refresh them",
                 result.stale_embedding_chunks,
                 ctx.identity.tenant_id,
-                embedding_identity(
-                    deps.models.resolve(deps.settings.embedding_alias, ModelKind.EMBEDDING)
-                ),
+                embedding_identity(deps.settings.embedding_spec),
             )
         return {
             "retrieved": chunks,

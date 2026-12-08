@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from langchain_core.embeddings import Embeddings
 
+from rag_harness_service.core.exceptions import UpstreamModelError
 from rag_harness_service.core.resilience import CircuitBreaker
 
 
@@ -38,4 +39,11 @@ async def embed_in_batches(
     for batch, batch_vectors in zip(batches, results, strict=True):
         if len(batch_vectors) != len(batch):
             raise ValueError("embedding batch size mismatch")
+    # Each batch is validated on its own; one width ACROSS batches is what keeps a document from
+    # storing vectors of different widths when no EMBEDDING_DIMENSIONS is configured.
+    if len({len(vector) for vector in vectors}) > 1:
+        raise UpstreamModelError(
+            "embedding response is malformed: vectors differ in length across batches",
+            details={"kind": "malformed"},
+        )
     return vectors

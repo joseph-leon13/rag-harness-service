@@ -14,7 +14,6 @@ from rag_harness_service.core.exceptions import (
     InvalidRequestError,
     JobNotFoundError,
     PayloadTooLargeError,
-    UnknownModelAliasError,
     UnsupportedMediaTypeError,
 )
 from rag_harness_service.core.security.identity import Classification, Identity
@@ -189,15 +188,6 @@ async def test_unsupported_suffix_is_refused(filename):
     assert jobs.history == []
 
 
-async def test_unknown_embedding_alias_is_a_422_at_submit_not_a_failed_job():
-    service, jobs, _ = build(embedding_alias="nope")
-
-    with pytest.raises(UnknownModelAliasError):
-        await submit(service)
-
-    assert jobs.history == []
-
-
 async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata():
     service, jobs, vectors = build()
 
@@ -217,7 +207,7 @@ async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata()
     hits = await vectors.search(
         "tenant-a",
         embedder.embed_query("Needle sentence about llamas"),
-        embedding_model="fake/embed",
+        embedding_model="embed",
         allowed_classifications=ALLOWED,
         top_k=1,
     )
@@ -225,7 +215,7 @@ async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata()
     assert chunk.chunk_id.startswith(f"{job.doc_id}#")
     assert chunk.classification is Classification.INTERNAL
     assert chunk.metadata["source_name"] == "notes.txt"
-    assert chunk.metadata["embedding_model"] == "fake/embed"
+    assert chunk.metadata["embedding_model"] == "embed"
     assert "chunk_index" in chunk.metadata
 
 
@@ -428,7 +418,7 @@ async def _texts(vectors, tenant="tenant-a"):
     hits = await vectors.search(
         tenant,
         HashingEmbeddings().embed_query("fox"),
-        embedding_model="fake/embed",
+        embedding_model="embed",
         allowed_classifications=frozenset(Classification),
         top_k=100,
     )

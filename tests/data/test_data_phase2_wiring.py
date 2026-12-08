@@ -52,7 +52,7 @@ async def test_ingestion_records_owner_source_and_embedding_model_on_the_documen
 
     assert info.owner_user_id == "alice"
     assert info.source_name == "notes.txt"
-    assert (info.embedding_model, info.embedding_dim) == ("fake/embed", 256)
+    assert (info.embedding_model, info.embedding_dim) == ("embed", 256)
     assert info.classification is Classification.INTERNAL
     assert info.chunk_count == await vectors.count("tenant-a")
 

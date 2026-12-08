@@ -1,5 +1,7 @@
 """Spec item 11 over HTTP: every failure is the {"error": {code, message, details}} envelope."""
 
+import pytest
+
 from tests.api.apihelpers import (
     HIGH_CONFIDENCE_DOC,
     HIGH_CONFIDENCE_QUESTION,
@@ -46,12 +48,45 @@ async def test_unknown_model_alias_is_422(rig: ApiRig) -> None:
         await post(rig, question="hello", model_alias="no-such-alias"), 422, "UNKNOWN_MODEL_ALIAS"
     )
     assert error["details"] == {"alias": "no-such-alias"}
+    # the allowlist is checked before anything is built or called
+    assert rig.models.requested == [] and rig.chat.calls == []
+
+
+async def test_a_chat_alias_the_provider_serves_but_the_service_does_not_allow_is_422(
+    rig: ApiRig,
+) -> None:
+    # "judge" is a chat alias of the fake provider, but no setting names it as an allowed role
+    error = assert_envelope(
+        await post(rig, question="hello", model_alias="judge"), 422, "UNKNOWN_MODEL_ALIAS"
+    )
+    assert error["details"] == {"alias": "judge"}
+    assert rig.models.requested == [] and rig.chat.calls == []
+
+
+ALIAS_LOOKALIKES = [" smart", "smart ", "SMART", "Smart", "sm", "smart\u200b", "smart,fast"]
+
+
+@pytest.mark.parametrize("alias", ALIAS_LOOKALIKES)
+async def test_the_alias_allowlist_is_an_exact_match(make_rig: RigFactory, alias: str) -> None:
+    # the provider serves every look-alike, so only the allowlist can refuse it
+    models = FakeModelProvider(chat_aliases=("fast", "smart", alias))
+    rig = await make_rig(models=models)
+
+    error = assert_envelope(
+        await post(rig, question=HIGH_CONFIDENCE_QUESTION, model_alias=alias),
+        422,
+        "UNKNOWN_MODEL_ALIAS",
+    )
+
+    assert error["details"] == {"alias": alias}
+    assert rig.models.requested == [] and rig.chat.calls == []
 
 
 async def test_embedding_alias_is_not_a_chat_alias(rig: ApiRig) -> None:
     assert_envelope(
         await post(rig, question="hello", model_alias="embed"), 422, "UNKNOWN_MODEL_ALIAS"
     )
+    assert rig.models.requested == [] and rig.chat.calls == []
 
 
 async def test_unknown_skill_is_422(rig: ApiRig) -> None:
