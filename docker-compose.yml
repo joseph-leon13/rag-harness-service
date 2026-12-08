@@ -1,6 +1,8 @@
 # rag-harness-service local stack. Fixed project name: never collides with other stacks on this
-# host. Postgres on 127.0.0.1:55432 only; the app on 127.0.0.1:58000 only.
-# Profiles: test = db only; dev = db + migrate (one-shot) + app.
+# host. Postgres on 127.0.0.1:55432 only; the app on 127.0.0.1:58000 only; the Gateway on
+# 127.0.0.1:54000 only.
+# Profiles: test = db only; gateway = gateway-db + gateway + gateway-bootstrap (the Gateway alone);
+# dev = everything: db + migrate (one-shot) + gateway services + app.
 name: rag-harness
 
 services:
@@ -48,6 +50,134 @@ services:
     networks: [backend]
     restart: "no"
 
+  gateway-db:
+    # The Gateway's OWN Postgres instance (key hashes, spend), reachable only on the gatewaydb
+    # network. Same pinned image as `db`; the vector extension is unused here. POSTGRES_USER is a
+    # superuser of this dedicated instance, which holds Gateway data only.
+    image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+    profiles: [dev, gateway]
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      POSTGRES_PASSWORD_FILE: /run/secrets/gateway_db_password
+    secrets: [gateway_db_password]
+    volumes:
+      - gwdata:/var/lib/postgresql/data
+    command: ["postgres", "-c", "max_connections=100"]
+    shm_size: 128mb
+    healthcheck: # TCP on purpose: the init-time temp server listens on no TCP port
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "litellm", "-d", "litellm"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    networks: [gatewaydb]
+    restart: unless-stopped
+
+  gateway:
+    # LiteLLM Gateway, pinned by tag AND multi-arch INDEX digest. Resolved 2026-12-08: v1.112.3
+    # (Latest; the standard image is non-root since v1.111.0; no -database image exists on this line).
+    # Re-resolve on every bump: `docker buildx imagetools inspect ghcr.io/berriai/litellm:<tag>`.
+    # Signature: cosign KEYLESS (not a key). Verify the DIGEST, not the tag. NOT YET RUN: cosign was
+    # not available when this was written, so the signature is UNVERIFIED until someone runs:
+    #   cosign verify \
+    #     --certificate-identity https://github.com/BerriAI/project-releaser/.github/workflows/release.yml@refs/heads/main \
+    #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    #     'ghcr.io/berriai/litellm@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799'
+    image: ghcr.io/berriai/litellm:v1.112.3@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799
+    profiles: [dev, gateway]
+    # The image has an ENTRYPOINT and NO CMD. The wrapper resolves *_FILE secrets, then execs the
+    # image's own entrypoint (its first argument); `command` is what that entrypoint runs.
+    entrypoint: ["/bin/sh", "/entrypoint.sh", "/app/docker-entrypoint.sh"]
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    env_file:
+      - {path: ./gateway.env, required: false} # CHAT_API_BASE, EMBEDDING_API_BASE; no secrets
+    environment:
+      LITELLM_MODE: PRODUCTION # only the exact string DEV loads a .env file
+      DISABLE_ADMIN_UI: "true"
+      NO_DOCS: "True"
+      NO_OPENAPI: "True"
+      NO_REDOC: "True"
+      LITELLM_OFFLINE_MODE: "true" # no fetches the Gateway makes on its own (cost map etc.)
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      LITELLM_TELEMETRY_DISABLED: "true"
+      LITELLM_DISABLE_LATEST_RELEASE_CHECK: "true"
+      # The image builds the database URL from these (URL-quoting the password) when DATABASE_URL
+      # is empty; only the password comes from a secret file.
+      DATABASE_HOST: gateway-db
+      DATABASE_PORT: "5432"
+      DATABASE_USERNAME: litellm
+      DATABASE_NAME: litellm
+      LITELLM_MIGRATION_DIR: /var/lib/litellm-migrations # a writable dir for a read-only root
+      LITELLM_MASTER_KEY_FILE: /run/secrets/gateway_master_key
+      LITELLM_SALT_KEY_FILE: /run/secrets/gateway_salt_key
+      DATABASE_PASSWORD_FILE: /run/secrets/gateway_db_password
+      CHAT_API_KEY_FILE: /run/secrets/chat_api_key
+      EMBEDDING_API_KEY_FILE: /run/secrets/embedding_api_key
+      # The contract with docker/litellm/config.yaml and the entrypoint: names resolved from
+      # *_FILE, and names that must be non-empty before the Gateway starts. A test ties both
+      # lists to the environment block above and to every os.environ/ reference in the config.
+      GATEWAY_FILE_ENV: LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD CHAT_API_KEY EMBEDDING_API_KEY
+      GATEWAY_REQUIRED_ENV: LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD DATABASE_HOST DATABASE_USERNAME DATABASE_NAME CHAT_API_BASE CHAT_API_KEY EMBEDDING_API_BASE EMBEDDING_API_KEY
+    secrets:
+      - gateway_master_key
+      - gateway_salt_key
+      - gateway_db_password
+      - chat_api_key
+      - embedding_api_key
+    volumes:
+      - ./docker/litellm/entrypoint.sh:/entrypoint.sh:ro
+      - ./docker/litellm/config.yaml:/app/config.yaml:ro
+    # Local upstream servers run on the host: this makes host.docker.internal resolve from inside
+    # the container. A server bound only to the host's 127.0.0.1 stays unreachable (gateway.env.example).
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:54000:4000"]
+    depends_on:
+      gateway-db: {condition: service_healthy}
+    # Posture: UNVERIFIED until the first real boot (read-only root, tmpfs sizes and modes, the
+    # dropped capabilities). If the image cannot run read-only, drop `read_only` with a stated
+    # reason, keep the rest, and update the posture test.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      - /app/.cache:size=64m,mode=1777
+      - /var/lib/litellm:size=64m,mode=1777
+      - /var/run/litellm:size=16m,mode=1777
+      - /var/lib/litellm-migrations:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: # the image has none and no curl; `python` is on PATH. A bare 200 is not enough: a
+      # Gateway without a database answers 200 with db "Not connected".
+      test: ["CMD", "python", "-c", "import json,sys,urllib.request; b=json.load(urllib.request.urlopen('http://127.0.0.1:4000/health/readiness', timeout=4)); sys.exit(0 if b.get('status')=='healthy' and b.get('db')=='connected' else 1)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 60s # first boot creates the schema
+    networks: [gatewayfront, gatewaydb]
+    restart: unless-stopped
+
+  gateway-bootstrap:
+    # One-shot: registers the scoped virtual keys of docker/litellm/keys.yaml. One of the TWO
+    # services holding the master key (the other is `gateway`).
+    build: {context: ., target: runtime}
+    image: rag-harness-service:dev
+    profiles: [dev, gateway]
+    command: ["python", "-m", "rag_harness_service.gateway.bootstrap"]
+    environment:
+      GATEWAY_BOOTSTRAP_URL: http://gateway:4000
+      GATEWAY_POLICY_PATH: /etc/rag-gateway/keys.yaml
+    secrets: [gateway_master_key, gateway_api_key, gateway_eval_api_key]
+    volumes:
+      - ./docker/litellm/keys.yaml:/etc/rag-gateway/keys.yaml:ro
+    depends_on:
+      gateway: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: {disable: true} # one-shot: the image HEALTHCHECK targets the web server
+    networks: [gatewayfront]
+    restart: "no"
+
   app:
     build: {context: ., target: runtime}
     image: rag-harness-service:dev
@@ -61,10 +191,13 @@ services:
     secrets:
       - {source: rag_app_password, target: database_password}
       - {source: jwt_secret, target: jwt_secret}
+      - {source: gateway_api_key, target: gateway_api_key} # the scoped key; never the master key
     ports: ["127.0.0.1:58000:8000"]
     depends_on:
       db: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
+      gateway: {condition: service_healthy}
+      gateway-bootstrap: {condition: service_completed_successfully}
     read_only: true
     tmpfs: ["/tmp:size=256m,mode=1777"] # Starlette spools uploads over 1 MB to /tmp
     cap_drop: [ALL]
@@ -76,17 +209,30 @@ services:
       retries: 3
       start_period: 20s
     stop_grace_period: 30s # above uvicorn's --timeout-graceful-shutdown 20
-    networks: [backend]
+    networks: [backend, gatewayfront]
     restart: unless-stopped
 
 volumes:
   pgdata: {name: rag-harness-pgdata}
+  gwdata: {name: rag-harness-gwdata}
 
 networks:
   backend: {name: rag-harness-backend}
+  # Reachability (a test pins the graph): app <-> gateway share gatewayfront; the Gateway shares
+  # gatewaydb with its own database only. The Gateway is on neither `backend` nor shares a network
+  # with `db`, so it cannot reach the tenant database; the app cannot reach gateway-db.
+  gatewayfront: {name: rag-harness-gatewayfront} # carries gateway, gateway-bootstrap and app
+  gatewaydb: {name: rag-harness-gatewaydb, internal: true} # gateway and gateway-db only
 
 secrets:
   postgres_superuser_password: {file: ./secrets/postgres_superuser_password}
   rag_owner_password: {file: ./secrets/rag_owner_password}
   rag_app_password: {file: ./secrets/rag_app_password}
   jwt_secret: {file: ./secrets/jwt_secret}
+  gateway_master_key: {file: ./secrets/gateway_master_key}
+  gateway_salt_key: {file: ./secrets/gateway_salt_key}
+  gateway_api_key: {file: ./secrets/gateway_api_key}
+  gateway_eval_api_key: {file: ./secrets/gateway_eval_api_key}
+  gateway_db_password: {file: ./secrets/gateway_db_password}
+  chat_api_key: {file: ./secrets/chat_api_key}
+  embedding_api_key: {file: ./secrets/embedding_api_key}

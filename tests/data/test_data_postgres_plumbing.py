@@ -146,14 +146,65 @@ def _load_make_dev_secrets():
 def test_make_dev_secrets_creates_files_with_modes_and_never_overwrites(tmp_path: Path) -> None:
     module = _load_make_dev_secrets()
     secrets_dir = tmp_path / "secrets"
+    everything = set(module.SECRET_BYTES) | set(module.PLACEHOLDER_SECRETS)
     created = module.ensure_secrets(secrets_dir)
-    assert set(created) == set(module.SECRET_BYTES)
+    assert set(created) == everything
     assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
-    for name in module.SECRET_BYTES:
+    for name in everything:
         assert stat.S_IMODE((secrets_dir / name).stat().st_mode) == 0o644
-    before = {name: (secrets_dir / name).read_text() for name in module.SECRET_BYTES}
+    before = {name: (secrets_dir / name).read_text() for name in everything}
     assert module.ensure_secrets(secrets_dir) == []
-    assert before == {name: (secrets_dir / name).read_text() for name in module.SECRET_BYTES}
+    assert before == {name: (secrets_dir / name).read_text() for name in everything}
+
+
+def test_make_dev_secrets_never_overwrites_an_existing_gateway_secret(tmp_path: Path) -> None:
+    # The salt key must not change once the Gateway has used it; the DB password is baked into
+    # the volume at first initdb; a re-registered key would orphan the spend line.
+    module = _load_make_dev_secrets()
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    for name in ("gateway_salt_key", "gateway_db_password", "gateway_master_key", "chat_api_key"):
+        (secrets_dir / name).write_text("keep-me", encoding="utf-8")
+    created = module.ensure_secrets(secrets_dir)
+    assert not {
+        "gateway_salt_key",
+        "gateway_db_password",
+        "gateway_master_key",
+        "chat_api_key",
+    } & set(created)
+    for name in ("gateway_salt_key", "gateway_db_password", "gateway_master_key", "chat_api_key"):
+        assert (secrets_dir / name).read_text() == "keep-me"
+
+
+def test_make_dev_secrets_gateway_keys_satisfy_the_gateway_key_format(tmp_path: Path) -> None:
+    module = _load_make_dev_secrets()
+    secrets_dir = tmp_path / "secrets"
+    module.ensure_secrets(secrets_dir)
+    values = {}
+    for name in ("gateway_master_key", "gateway_api_key", "gateway_eval_api_key"):
+        value = (secrets_dir / name).read_text()
+        assert value.startswith("sk-") and len(value) >= 16, name  # the Gateway refuses otherwise
+        assert value == value.strip() and value.isascii() and " " not in value
+        values[name] = value
+    assert len(set(values.values())) == 3, "the master and both scoped keys must differ"
+    for name in ("gateway_salt_key", "gateway_db_password"):
+        assert len((secrets_dir / name).read_text()) >= 32
+    for name, value in module.PLACEHOLDER_SECRETS.items():
+        assert (secrets_dir / name).read_text() == value
+        assert "placeholder" in value
+    assert not [p.name for p in secrets_dir.iterdir() if p.name.startswith("aws_")]
+
+
+def test_make_dev_secrets_main_prints_no_secret_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _load_make_dev_secrets()
+    monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
+    module.main()
+    out = capsys.readouterr()
+    for path in (tmp_path / "secrets").iterdir():
+        assert path.read_text() not in out.out + out.err, path.name
+    assert (tmp_path / ".env.test").exists()
 
 
 def test_make_dev_secrets_writes_a_private_env_test_with_both_urls(tmp_path: Path) -> None:

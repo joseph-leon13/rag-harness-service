@@ -1,0 +1,46 @@
+# UNTESTED / UNSUPPORTED EXAMPLE. NOT the default. NOT mounted by docker-compose.yml.
+# Nothing in this repository claims that this file works: no cloud account is available to run it
+# (owner decision 2026-12-08), so no part of it has ever executed. The model ids are carried over,
+# unverified, from the former in-code catalog; check them with `aws bedrock list-foundation-models`
+# and `aws bedrock list-inference-profiles` before relying on any of them.
+#
+# To try it you would: mount this file instead of config.yaml, add the AWS credentials to the
+# `gateway` service only (as *_FILE secrets, via the entrypoint), set AWS_REGION_NAME in
+# gateway.env, list the new aliases in keys.yaml, and add `embed-titan-v2` to the frozen table in
+# tests/core/test_core_gateway_config.py. No FIPS or GovCloud claim is made (GATEWAY-PLAN D9).
+# The same security lint as config.yaml runs on this file; the rest is untested.
+model_list:
+  - model_name: fast
+    litellm_params:
+      model: bedrock/converse/us.anthropic.claude-haiku-4-5-20251001-v1:0 # UNVERIFIED id
+      aws_region_name: os.environ/AWS_REGION_NAME
+    model_info: {id: fast-bedrock-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: smart
+    litellm_params:
+      model: bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0 # UNVERIFIED id
+      aws_region_name: os.environ/AWS_REGION_NAME
+    model_info: {id: smart-bedrock-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: embed-titan-v2
+    litellm_params:
+      model: bedrock/amazon.titan-embed-text-v2:0 # UNVERIFIED
+      aws_region_name: os.environ/AWS_REGION_NAME
+    model_info: {id: embed-titan-v2-1, mode: embedding, supported_endpoints: ["/v1/embeddings"], enforce_supported_endpoints: true}
+
+litellm_settings:
+  request_timeout: 55
+  num_retries: 0
+  set_verbose: false
+  json_logs: true
+
+router_settings:
+  num_retries: 0
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  allow_client_side_credentials: false
+  store_model_in_db: false
+  store_prompts_in_spend_logs: false
+  disable_error_logs: true
+  maximum_spend_logs_retention_period: 30d
+  allow_public_health_readiness_details: true
+  include_call_id_in_error_body: true

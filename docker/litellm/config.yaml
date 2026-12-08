@@ -1,0 +1,62 @@
+# LiteLLM Gateway config: the ONLY place model ids and upstream wiring live (GATEWAY-PLAN D6).
+# This is the LOCAL profile, the default: `fast`, `smart` and `embed` point at OpenAI-compatible
+# servers (vLLM) on the inference host. Cloud (Bedrock) is NOT the default; see
+# config.bedrock.example.yaml (an UNTESTED, UNSUPPORTED example that nothing mounts).
+#
+# No secret and no hostname lives here: every credential and base URL is an `os.environ/NAME`
+# reference, resolved from the Gateway container's environment (secrets arrive as *_FILE files
+# through docker/litellm/entrypoint.sh; base URLs come from gateway.env). tests/core/
+# test_core_gateway_config.py lints this file.
+#
+# ASSUMPTIONS (nothing here has run against a real server):
+# - the chat model is Qwen3.8-27B NVFP4 on the port-8016 server (a placeholder: nothing has been
+#   started or checked); both `fast` and `smart` point at it until a second model is shown to
+#   matter. The served-model-name below is a guess. UNVERIFIED.
+# - `embed` is the project's own existing BGE-M3 embedding service (1024 dimensions, no query or
+#   document prefix needed), on host port 8015. The served-model-name below is a guess, and no
+#   `dimensions` parameter is sent (BGE-M3 has a fixed width). UNVERIFIED.
+# - both base URLs end in /v1 and are reachable FROM INSIDE the gateway container (see
+#   gateway.env.example: a server bound to host 127.0.0.1 is not).
+#
+# Embedding aliases are FROZEN once released (GATEWAY-PLAN D3): never repoint `embed`; add a new
+# alias, re-ingest, and add a row to FROZEN_EMBEDDING_ALIASES in the config test.
+model_list:
+  - model_name: fast
+    litellm_params:
+      model: openai/Qwen3.8-27B-NVFP4 # UNVERIFIED served-model-name
+      api_base: os.environ/CHAT_API_BASE
+      api_key: os.environ/CHAT_API_KEY
+    model_info: {id: fast-local-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: smart
+    litellm_params:
+      model: openai/Qwen3.8-27B-NVFP4 # UNVERIFIED served-model-name; same model as `fast`
+      api_base: os.environ/CHAT_API_BASE
+      api_key: os.environ/CHAT_API_KEY
+    model_info: {id: smart-local-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: embed
+    litellm_params:
+      model: openai/bge-m3 # UNVERIFIED served-model-name
+      api_base: os.environ/EMBEDDING_API_BASE
+      api_key: os.environ/EMBEDDING_API_KEY # the server may ignore it; LiteLLM requires one
+    model_info: {id: embed-local-1, mode: embedding, supported_endpoints: ["/v1/embeddings"], enforce_supported_endpoints: true}
+
+litellm_settings:
+  request_timeout: 55 # below the service's 60 s client timeout (tested)
+  num_retries: 0 # one retry layer: the service client (D4); also set under router_settings
+  set_verbose: false # a verbose Gateway prints prompts
+  json_logs: true
+
+router_settings:
+  num_retries: 0 # precedence against litellm_settings.num_retries is undocumented: set both
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  allow_client_side_credentials: false # the default; set explicitly and pinned by a test
+  store_model_in_db: false # this file is the source of truth
+  store_prompts_in_spend_logs: false
+  disable_error_logs: true # provider errors can echo request text; stdout keeps the trail
+  maximum_spend_logs_retention_period: 30d
+  # Readiness then reports litellm_version (v1.112.3 puts it nowhere else on that route); the
+  # extra detail is reachable only on loopback and the compose network.
+  allow_public_health_readiness_details: true
+  include_call_id_in_error_body: true # error bodies carry litellm_call_id for log correlation

@@ -1,0 +1,20 @@
+# Virtual-key policy (GATEWAY-PLAN D7). Read by gateway/bootstrap.py (mounted read-only into
+# `gateway-bootstrap`, never baked into an image) and by tests/core/test_core_gateway_config.py.
+# `secret` names the Compose secret file that holds the key VALUE to register; the value is never
+# written here. Every value must start with `sk-` and be at least 16 characters (the Gateway
+# refuses a caller-chosen key otherwise). Models must be aliases of config.yaml, explicit, no
+# wildcard; allowed_routes is exactly the three explicit paths below.
+version: 1
+keys:
+  - name: rag-service
+    secret: gateway_api_key
+    models: [fast, smart, embed]
+    allowed_routes: [/v1/chat/completions, /v1/embeddings, /v1/models]
+    max_budget: 25.0 # USD per window; a placeholder the owner sets (local models cost nothing)
+    budget_duration: 30d
+  - name: rag-eval # used by rag-eval on the host; a separate spend line
+    secret: gateway_eval_api_key
+    models: [fast, smart, embed]
+    allowed_routes: [/v1/chat/completions, /v1/embeddings, /v1/models]
+    max_budget: 100.0
+    budget_duration: 30d

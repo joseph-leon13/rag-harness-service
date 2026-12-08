@@ -5,7 +5,14 @@ mounts whose mode is ignored, and the postgres (uid 999) and app (uid 10001) con
 able to read them. The 0700 directory protects them on the host.
 
 Existing secret files are NEVER overwritten: the passwords are baked into the database volume at
-its first initdb. .env.test is regenerated every run (mode 0600). Passwords are never printed.
+its first initdb, and the Gateway salt key must not change once the Gateway has used it.
+.env.test is regenerated every run (mode 0600). Secrets are never printed.
+
+Gateway keys (gateway_master_key, gateway_api_key, gateway_eval_api_key) start with `sk-` and are
+at least 16 characters, as the Gateway requires. chat_api_key and embedding_api_key are fixed
+PLACEHOLDERS, not secrets: LiteLLM requires an api_key for an OpenAI-compatible upstream even when
+the local server ignores it. Replace them if your server enforces a key. No cloud credential file
+is created: the cloud (Bedrock) config is an untested example (docker/litellm/).
 """
 
 import secrets
@@ -18,6 +25,22 @@ SECRET_BYTES = {
     "rag_owner_password": 32,
     "rag_app_password": 32,
     "jwt_secret": 48,
+    "gateway_master_key": 32,
+    "gateway_api_key": 32,
+    "gateway_eval_api_key": 32,
+    "gateway_salt_key": 32,
+    "gateway_db_password": 32,
+}
+# Prepended to the random part: the Gateway refuses a master or virtual key without it.
+SECRET_PREFIXES = {
+    "gateway_master_key": "sk-",
+    "gateway_api_key": "sk-",
+    "gateway_eval_api_key": "sk-",
+}
+# Not secrets: fixed values for upstreams that need some api_key string.
+PLACEHOLDER_SECRETS = {
+    "chat_api_key": "local-placeholder-not-a-secret",
+    "embedding_api_key": "local-placeholder-not-a-secret",
 }
 TEST_HOST = "127.0.0.1"
 TEST_PORT = 55432
@@ -29,11 +52,15 @@ def ensure_secrets(secrets_dir: Path) -> list[str]:
     secrets_dir.mkdir(mode=0o700, exist_ok=True)
     secrets_dir.chmod(0o700)
     created: list[str] = []
-    for name, size in SECRET_BYTES.items():
+    values = {
+        name: SECRET_PREFIXES.get(name, "") + secrets.token_urlsafe(size)
+        for name, size in SECRET_BYTES.items()
+    } | PLACEHOLDER_SECRETS
+    for name, value in values.items():
         path = secrets_dir / name
         if path.exists():
             continue
-        path.write_text(secrets.token_urlsafe(size), encoding="utf-8")
+        path.write_text(value, encoding="utf-8")
         path.chmod(0o644)
         created.append(name)
     return created
