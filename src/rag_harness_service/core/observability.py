@@ -1,10 +1,12 @@
 """Logging and span helpers."""
 
 import logging
+import re
 import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 LOGGER_NAME = "rag_harness_service"
@@ -49,3 +51,35 @@ def log_span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
 
 def new_trace_id() -> str:
     return uuid.uuid4().hex
+
+
+# The trace id travels to the model Gateway as an HTTP header, so it is restricted to a charset that
+# cannot carry header syntax and is bounded in length.
+TRACE_ID_MAX_LENGTH = 128
+_TRACE_ID_DISALLOWED = re.compile(r"[^A-Za-z0-9._:-]")
+_current_trace_id: ContextVar[str | None] = ContextVar("rag_harness_trace_id", default=None)
+
+
+def sanitize_trace_id(raw: str) -> str:
+    """Replaces every character outside [A-Za-z0-9._:-] with '_' and truncates to 128 characters."""
+    return _TRACE_ID_DISALLOWED.sub("_", raw)[:TRACE_ID_MAX_LENGTH]
+
+
+def current_trace_id() -> str | None:
+    """The sanitized id of the innermost active trace_scope, or None outside any scope."""
+    return _current_trace_id.get()
+
+
+@contextmanager
+def trace_scope(trace_id: str) -> Iterator[str | None]:
+    """Binds a sanitized trace id for the duration of the block (nestable, restored on exit).
+
+    ContextVars are copied into asyncio tasks created inside the scope and into asyncio.to_thread,
+    so model calls made there carry the id. An empty id opens a scope with no id.
+    """
+    cleaned = sanitize_trace_id(trace_id) if isinstance(trace_id, str) else ""
+    token = _current_trace_id.set(cleaned or None)
+    try:
+        yield cleaned or None
+    finally:
+        _current_trace_id.reset(token)

@@ -7,6 +7,93 @@ in-memory (tests and quick local runs); `STORAGE_BACKEND=postgres` selects durab
 pgvector repositories, and `CHECKPOINTER=postgres` (a separate setting, default `memory`) selects
 the LangGraph Postgres checkpointer. Set both for durability (see "Run with Docker").
 
+## What this is
+
+A portfolio project: **permission-aware retrieval built carefully, and measured honestly.** It is
+not a product or a hosted service. The question it answers is how to let people ask questions of
+documents they are allowed to see, and nothing else, without a hidden document ever influencing a
+score, a citation, a count or an error message.
+
+What is built today, and what is planned:
+
+| Area | Status |
+|---|---|
+| Multi-tenant isolation (Postgres row-level security, per-transaction tenant setting) | Built |
+| Clearance levels and per-document ownership | Built |
+| LangGraph harness with human review of low-confidence answers, streaming, rewind | Built |
+| Schema managed by Alembic, with drift gates ([ADR 0001](docs/adr/0001-alembic-and-sqlalchemy-core.md)) | Built |
+| One model gateway (LiteLLM) with a free local-model profile | Planned |
+| OpenTelemetry traces and metrics, durable uploads with retry | Planned |
+| Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
+| Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
+
+### Architecture
+
+```mermaid
+flowchart LR
+    C[Client] -->|bearer token| API[FastAPI /api/v1]
+    API --> H[LangGraph harness]
+    H --> R[Retrieval]
+    H --> M[Model gateway]
+    R --> DB[(Postgres + pgvector)]
+    API --> DB
+    M --> B[Model provider]
+    DB -.- RLS[Row-level security<br/>tenant + clearance]
+```
+
+### One question, end to end
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as API
+    participant G as Harness
+    participant D as Postgres
+    participant L as Model
+    U->>A: POST /rag/query (token)
+    A->>A: identity: tenant, user, clearance
+    A->>G: question + identity
+    G->>D: vector search inside the tenant transaction
+    D-->>G: only rows this user may read
+    G->>L: question + retrieved passages
+    L-->>G: draft answer
+    G->>G: check citations, score confidence
+    alt confidence below threshold
+        G-->>U: awaiting_approval (a reviewer resumes it)
+    else
+        G-->>U: answered, with citations
+    end
+```
+
+### Why hidden documents stay hidden
+
+Every database access runs inside one transaction helper that sets the tenant for row-level
+security, so the database itself refuses rows from another tenant even if application code is
+wrong. Clearance and ownership are applied in the same query, before ranking, so a document the
+caller cannot read never reaches a score, a count or a citation. Another tenant's thread or
+document returns the same `404` as one that does not exist.
+
+### Where this is going
+
+```mermaid
+flowchart LR
+    S[Service] -->|alias only, scoped key| GW[LiteLLM gateway]
+    GW --> LO[Local models<br/>development]
+    GW --> BR[Cloud models<br/>published results]
+    S -.->|OTLP| OT[OpenTelemetry collector]
+    GW -.-> OT
+```
+
+The service will name models by alias only; the gateway decides which model answers. Development
+runs on free local models; published numbers come from the cloud models, and every result records
+which model produced it. Nothing in this section is built yet.
+
+### Results
+
+No retrieval results are published yet. A table of BEIR scores (dense only, then hybrid, then with
+and without permission filtering) will go here, including what did not help. Until it exists, no
+quality claim is made.
+
 Verified against **langgraph 1.2.25** (the version `uv.lock` resolves; check with
 `uv run python -c "import importlib.metadata as m; print(m.version('langgraph'))"`).
 Every runtime and dev dependency is pinned to an exact version in `pyproject.toml`

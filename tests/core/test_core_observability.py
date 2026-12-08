@@ -1,8 +1,16 @@
+import asyncio
 import logging
 
 import pytest
 
-from rag_harness_service.core.observability import configure_logging, log_span, new_trace_id
+from rag_harness_service.core.observability import (
+    configure_logging,
+    current_trace_id,
+    log_span,
+    new_trace_id,
+    sanitize_trace_id,
+    trace_scope,
+)
 
 
 def test_start_and_end_logged_with_duration_and_added_attrs(caplog):
@@ -52,3 +60,64 @@ def test_configure_logging_sets_level():
     finally:
         logger.setLevel(before[0])
         root.setLevel(before[1])
+
+
+def test_no_trace_id_outside_a_scope():
+    assert current_trace_id() is None
+
+
+def test_scope_binds_and_restores_including_nesting_and_errors():
+    with trace_scope("outer") as outer:
+        assert outer == "outer" and current_trace_id() == "outer"
+        with trace_scope("inner"):
+            assert current_trace_id() == "inner"
+        assert current_trace_id() == "outer"
+        with pytest.raises(RuntimeError):
+            with trace_scope("failing"):
+                raise RuntimeError("x")
+        assert current_trace_id() == "outer"
+    assert current_trace_id() is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("abc-1.2_3:4", "abc-1.2_3:4"),
+        ("a b", "a_b"),
+        ("x\r\nHeader: 1", "x__Header:_1"),
+        ("é/\x00;", "____"),
+        ("a" * 200, "a" * 128),
+    ],
+)
+def test_ids_are_sanitized_to_header_safe_charset(raw, expected):
+    assert sanitize_trace_id(raw) == expected
+    with trace_scope(raw):
+        assert current_trace_id() == expected
+
+
+@pytest.mark.parametrize("raw", ["", None, 5])
+def test_empty_or_non_string_id_opens_a_scope_with_no_id(raw):
+    with trace_scope("outer"):
+        with trace_scope(raw) as bound:
+            assert bound is None and current_trace_id() is None
+        assert current_trace_id() == "outer"
+
+
+async def test_id_survives_to_thread_and_created_tasks_and_is_isolated_between_tasks():
+    async def read_later():
+        await asyncio.sleep(0)
+        return current_trace_id()
+
+    with trace_scope("job-1"):
+        task = asyncio.create_task(read_later())
+        threaded = await asyncio.to_thread(current_trace_id)
+    assert threaded == "job-1"
+    assert await task == "job-1"
+
+    async def scoped(name):
+        with trace_scope(name):
+            await asyncio.sleep(0.01)
+            return current_trace_id()
+
+    assert await asyncio.gather(scoped("a"), scoped("b")) == ["a", "b"]
+    assert current_trace_id() is None
