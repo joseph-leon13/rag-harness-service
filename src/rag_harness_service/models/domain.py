@@ -79,8 +79,9 @@ class ChunkRecord:
     embedding: tuple[float, ...]
     classification: Classification
     metadata: Mapping[str, str] = field(default_factory=dict)
-    # ModelRoute.model_id that produced `embedding`. Required (keyword-only, no default) so no
-    # call site can forget it; search only compares vectors of the same model AND dimension.
+    # The embedding identity (gateway/embeddings.embedding_identity) that produced `embedding`.
+    # Required (keyword-only, no default) so no call site can forget it; search only compares
+    # vectors of the same identity AND dimension.
     embedding_model: str = field(kw_only=True)
     # Lexical index data (Phase 3). Only upserts carry `terms` and `identifiers`; chunks returned
     # by a search have them EMPTY (the stamp and parent_id are kept).

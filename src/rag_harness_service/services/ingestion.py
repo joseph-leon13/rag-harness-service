@@ -15,10 +15,12 @@ from rag_harness_service.core.exceptions import (
     PayloadTooLargeError,
     ServiceError,
 )
+from rag_harness_service.core.observability import trace_scope
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.text import NUL, strip_nul
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
+from rag_harness_service.gateway.errors import describe_upstream_error
 from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.models.domain import (
     DOC_ID_RE,
@@ -179,19 +181,29 @@ class IngestionService:
     ) -> None:
         try:
             # The job stays QUEUED while it waits for a slot; cancelling it here marks it failed.
-            async with self._slots:
-                await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
-                chunk_count = await self._ingest(
-                    identity, job, content, content_type, embedding_model
-                )
-                await self._jobs.update(
-                    job.tenant_id, job.job_id, status=JobStatus.COMPLETED, chunk_count=chunk_count
-                )
+            # The job id is the trace id of its embedding calls (x-litellm-trace-id). The scope is
+            # bound here, in the coroutine that owns the whole job.
+            with trace_scope(job.job_id):
+                async with self._slots:
+                    await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
+                    chunk_count = await self._ingest(
+                        identity, job, content, content_type, embedding_model
+                    )
+                    await self._jobs.update(
+                        job.tenant_id,
+                        job.job_id,
+                        status=JobStatus.COMPLETED,
+                        chunk_count=chunk_count,
+                    )
         except asyncio.CancelledError:
             await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
             raise
         except Exception as exc:
-            logger.exception("ingest job %s failed", job.job_id)
+            logger.exception(
+                "ingest job %s failed (upstream kind=%s)",
+                job.job_id,
+                describe_upstream_error(exc)["kind"],
+            )
             await self._mark_failed(job, _public_error(exc))
 
     async def _ingest(

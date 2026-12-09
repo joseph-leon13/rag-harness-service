@@ -1,7 +1,8 @@
 """Batched embedding with bounded concurrency.
 
-Uses to_thread(embed_documents) under a semaphore, not aembed_documents: Bedrock Titan's
-aembed_documents spawns one executor call per text, which would ignore the concurrency bound.
+Each batch is one `aembed_documents` call under a semaphore. The async client means a cancelled
+job cancels the HTTP request itself (no thread keeps calling the Gateway after shutdown), and the
+concurrency bound is exactly the number of batches in flight.
 """
 
 import asyncio
@@ -29,8 +30,8 @@ async def embed_in_batches(
     async def embed_batch(batch: list[str]) -> list[list[float]]:
         async with semaphore:
             if breaker is None:
-                return await asyncio.to_thread(embeddings.embed_documents, batch)
-            return await breaker.call(lambda: asyncio.to_thread(embeddings.embed_documents, batch))
+                return await embeddings.aembed_documents(batch)
+            return await breaker.call(lambda: embeddings.aembed_documents(batch))
 
     results = await asyncio.gather(*(embed_batch(batch) for batch in batches))
     vectors = [vector for batch_vectors in results for vector in batch_vectors]

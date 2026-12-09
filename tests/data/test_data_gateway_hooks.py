@@ -17,7 +17,6 @@ from rag_harness_service.gateway.hooks import (
     make_request_hook,
     make_response_hook,
 )
-from rag_harness_service.gateway.preflight import VERSION_HEADER
 
 GATEWAY_LOGGER = "rag_harness_service.gateway"  # other tests leave a parent level behind
 KEY = "sk-secret-service-key-123"
@@ -192,7 +191,6 @@ def test_header_name_literals_are_pinned():
     assert hooks.RETRIES_HEADER == "x-litellm-attempted-retries"
     assert hooks.FALLBACKS_HEADER == "x-litellm-attempted-fallbacks"
     assert FORBIDDEN_LOG_HEADERS == frozenset({"authorization", "x-litellm-model-api-base"})
-    assert VERSION_HEADER == "x-litellm-version"
 
 
 def test_call_id_header_has_one_definition():

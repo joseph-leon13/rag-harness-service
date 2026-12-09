@@ -1,23 +1,22 @@
 [project]
 name = "rag-harness-service"
 version = "0.1.0"
-description = "Multi-tenant RAG service: FastAPI + LangGraph, alias-based model gateway for AWS commercial and GovCloud Bedrock (FIPS)."
+description = "Multi-tenant RAG service: FastAPI + LangGraph, every model call through a LiteLLM Gateway by alias."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "alembic==1.20.1",
-    "boto3==1.44.18",
     "fastapi==0.165.1",
     "httpx==0.29.0",
-    "langchain-aws==1.10.0",
     "langchain-core==1.9.0",
     "langchain-openai==1.8.6",
     "langchain-text-splitters==1.2.0",
     "langgraph==1.2.25",
     "langgraph-checkpoint-postgres==3.2.1",
     "numpy==2.5.5",
+    "openai==3.63.0",
     "pgvector==0.5.1",
     "psycopg-pool==3.3.3",
     "psycopg[binary,pool]==3.3.9",
@@ -42,6 +41,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "httpx2==2.18.0",
     "import-linter==2.17",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",

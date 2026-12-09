@@ -27,7 +27,7 @@ def assert_unauthenticated(response) -> None:
 async def test_health_and_ready_are_the_only_open_routes(rig: ApiRig) -> None:
     response = await rig.client.get("/api/v1/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "environment": "development", "partition": "aws"}
+    assert response.json() == {"status": "ok", "environment": "development"}
     ready = await rig.client.get("/api/v1/ready")
     assert (ready.status_code, ready.json()) == (200, {"status": "ready"})
 

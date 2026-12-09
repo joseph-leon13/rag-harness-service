@@ -25,30 +25,6 @@ def test_development_allows_empty_secret():
     assert build(environment="development").jwt_secret is None
 
 
-def test_govcloud_requires_gov_region():
-    with pytest.raises(ValidationError):
-        build(aws_partition="aws-us-gov", aws_region="us-east-1")
-
-
-def test_govcloud_defaults_to_fips_and_gov_region():
-    s = build(aws_partition="aws-us-gov")
-    assert s.use_fips and s.effective_region.startswith("us-gov-")
-
-
-def test_govcloud_refuses_fips_false():
-    with pytest.raises(ValidationError):
-        build(aws_partition="aws-us-gov", bedrock_use_fips=False)
-
-
-def test_govcloud_refuses_reducto():
-    with pytest.raises(ValidationError):
-        build(aws_partition="aws-us-gov", enable_reducto=True)
-
-
-def test_commercial_is_not_fips_by_default():
-    assert build().use_fips is False
-
-
 def test_embedding_spec_defaults_keep_the_alias_only_identity():
     spec = build().embedding_spec
 
@@ -135,7 +111,7 @@ def test_allowed_chat_aliases_are_the_configured_roles_plus_the_extras():
     assert build().allowed_chat_aliases == {"fast", "smart"}  # no judge configured, no extras
 
 
-def test_required_aliases_lists_every_alias_once_embedding_included():
+def test_required_aliases_maps_each_setting_to_its_alias_embedding_included():
     settings = build(
         chat_alias_fast="f",
         chat_alias_synthesis="f",
@@ -144,8 +120,32 @@ def test_required_aliases_lists_every_alias_once_embedding_included():
         embedding_alias="e",
     )
 
-    assert settings.required_aliases == ("f", "j", "x", "e")
-    assert build().required_aliases == ("fast", "smart", "embed")
+    assert settings.required_aliases == {
+        "CHAT_ALIAS_FAST": "f",
+        "CHAT_ALIAS_SYNTHESIS": "f",  # the same alias for two roles stays visible per setting
+        "EVAL_JUDGE_ALIAS": "j",
+        "CHAT_ALIASES_ALLOWED[x]": "x",
+        "EMBEDDING_ALIAS": "e",
+    }
+    assert build().required_aliases == {
+        "CHAT_ALIAS_FAST": "fast",
+        "CHAT_ALIAS_SYNTHESIS": "smart",
+        "EMBEDDING_ALIAS": "embed",
+    }
+
+
+def test_the_embedding_alias_default_is_embed_not_a_cloud_model():
+    assert build().embedding_alias == "embed"
+
+
+@pytest.mark.parametrize(
+    "field", ["chat_alias_fast", "chat_alias_synthesis", "eval_judge_alias", "embedding_alias"]
+)
+@pytest.mark.parametrize("alias", ["a b", "a,b", "a/b", "caf\u00e9", "x\n", ""])
+def test_a_role_alias_must_be_a_plain_name(field, alias):
+    # the alias becomes the request's `model` value (an empty ENV value is unset, not passed here)
+    with pytest.raises(ValidationError):
+        build(**{field: alias})
 
 
 @pytest.mark.parametrize(
@@ -184,3 +184,124 @@ def test_chat_aliases_allowed_refuses_a_json_list_spaces_and_non_ascii(value, mo
 def test_chat_aliases_allowed_refuses_a_bad_item_in_a_sequence_too():
     with pytest.raises(ValidationError, match="CHAT_ALIASES_ALLOWED"):
         build(chat_aliases_allowed=["ok", "not ok"])
+
+
+# ---- the Gateway settings (S2, S3, S6) --------------------------------------------------------
+
+KEY = "sk-service-key-0123456789"
+URL = "http://gateway:4000/v1"
+
+
+@pytest.mark.parametrize("environment", ["development", "production"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gateway:4000/v1",
+        "http://gateway:4000",
+        "https://gw.example.com/v1",
+        "https://gw.example.com:8443/prefix/v1",
+        "http://127.0.0.1:54000/v1",
+        "http://[::1]:4000/v1",
+        "http://localhost:54000/v1",
+    ],
+)
+def test_s2_accepted_gateway_urls(url, environment):
+    settings = build(
+        gateway_base_url=url,
+        gateway_api_key=KEY,
+        environment=environment,
+        jwt_secret="k" * 32,
+        allow_ephemeral_storage=True,
+    )
+
+    assert settings.gateway_base_url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "gateway:4000/v1",  # no scheme
+        "//gateway/v1",
+        "ftp://gateway/v1",
+        "file:///etc/passwd",
+        "http://",
+        "http://:4000/v1",  # no host
+        "http://user@gateway/v1",  # userinfo
+        "http://user:pass@gateway/v1",
+        "http://gateway/v1?key=1",
+        "http://gateway/v1#frag",
+        "http://gateway/v1?",
+        "http://gateway.example.com/v1",  # plain http to a dotted host
+        "http://10.0.0.5:4000/v1",  # plain http to a non-loopback address
+        "http://2130706433/v1",  # integer form of 127.0.0.1
+        "http://0x7f000001/v1",
+        "http://127.1/v1",
+        "http://gateway:99999999/v1",  # raised a raw ExceptionGroup inside httpx
+        "http://gateway:65536/v1",
+        "http://gateway:0/v1",
+        "http://gateway:abc/v1",
+        "http://gateway/ v1",
+        "http://gate\nway/v1",
+        "http://gateway/v1\r\nX: y",
+        "http://gateway/v1\x00",
+        "http://gateway\\v1",
+        "https://gw.example.com\\v1",  # a backslash is not a path separator to every parser
+        "https://gw.example.com\\@evil.example/v1",
+        "http://gäteway/v1",
+    ],
+)
+def test_s2_refused_gateway_urls_with_a_clean_error(url):
+    with pytest.raises(ValidationError) as caught:
+        build(gateway_base_url=url, gateway_api_key=KEY)
+
+    assert "GATEWAY_BASE_URL" in str(caught.value)
+    assert not isinstance(caught.value.__cause__, BaseExceptionGroup)
+
+
+@pytest.mark.parametrize(
+    "key", ["", " ", "sk-a b", "sk-a\nb", "sk-a\rb", "sk-a\x00b", "sk-é", " sk-lead", "sk-t\t"]
+)
+def test_gateway_api_key_must_be_a_plain_header_value(key):
+    with pytest.raises(ValidationError, match="GATEWAY_API_KEY"):
+        build(gateway_base_url=URL, gateway_api_key=key)
+
+
+def test_gateway_api_key_is_a_secret_and_comes_from_the_secrets_file(tmp_path):
+    (tmp_path / "gateway_api_key").write_text(KEY + "\n", encoding="utf-8")
+
+    settings = Settings(_env_file=None, _secrets_dir=tmp_path, gateway_base_url=URL)
+
+    assert settings.gateway_api_key.get_secret_value() == KEY
+    assert KEY not in repr(settings) and KEY not in str(settings.model_dump())
+
+
+@pytest.mark.parametrize("pair", [{"gateway_base_url": URL}, {"gateway_api_key": KEY}])
+def test_s3_url_without_key_or_key_without_url_is_a_settings_error(pair):
+    with pytest.raises(ValidationError, match="set together"):
+        build(**pair)
+
+
+def test_s3_neither_is_valid_for_settings_alone():
+    settings = build()
+
+    assert settings.gateway_base_url is None and settings.gateway_api_key is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"gateway_base_url": "http://user:SECRETPASS@gateway/v1", "gateway_api_key": KEY},
+        {"gateway_base_url": "http://gateway:99999999/v1", "gateway_api_key": KEY},
+        {"gateway_base_url": URL, "gateway_api_key": "sk-secret\nvalue-xyz"},
+        {"gateway_base_url": URL, "gateway_api_key": "sk-secret value-xyz"},
+        {"gateway_base_url": URL},
+    ],
+)
+def test_s6_a_refusal_never_prints_the_key_or_the_url(overrides):
+    with pytest.raises(ValidationError) as caught:
+        build(**overrides)
+
+    text = str(caught.value) + repr(caught.value)
+    for leaked in ("SECRETPASS", "sk-secret", KEY, "99999999", "gateway:4000", "input_value"):
+        assert leaked not in text, f"{leaked!r} leaked into the settings error"

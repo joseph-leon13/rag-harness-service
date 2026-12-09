@@ -31,4 +31,3 @@ class ReadyResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     environment: str
-    partition: str

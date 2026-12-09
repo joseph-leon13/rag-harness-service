@@ -108,9 +108,9 @@ async def test_invalid_parameters_are_rejected(batch_size, concurrency):
 async def test_provider_exception_propagates():
     class Broken(CountingEmbeddings):
         def embed_documents(self, texts):
-            raise RuntimeError("bedrock down")
+            raise RuntimeError("upstream down")
 
-    with pytest.raises(RuntimeError, match="bedrock down"):
+    with pytest.raises(RuntimeError, match="upstream down"):
         await embed_in_batches(Broken(), TEXTS, batch_size=5, concurrency=2)
 
 
@@ -139,3 +139,26 @@ async def test_open_breaker_error_propagates_without_calling_provider():
         )
 
     assert embeddings.batches == []
+
+
+class AsyncOnlyEmbeddings(CountingEmbeddings):
+    """The sync method must never be used: cancellation has to reach the HTTP request."""
+
+    def embed_documents(self, texts):
+        raise AssertionError("embed_in_batches used the sync client")
+
+    async def aembed_documents(self, texts):
+        return [[float(len(text))] for text in texts]
+
+
+@pytest.mark.parametrize("with_breaker", [False, True])
+async def test_batches_use_the_async_client_with_and_without_a_breaker(with_breaker):
+    vectors = await embed_in_batches(
+        AsyncOnlyEmbeddings(),
+        TEXTS,
+        batch_size=7,
+        concurrency=2,
+        breaker=FakeBreaker() if with_breaker else None,
+    )
+
+    assert len(vectors) == len(TEXTS)

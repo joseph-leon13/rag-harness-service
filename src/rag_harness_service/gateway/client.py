@@ -1,91 +1,166 @@
-"""Cached chat and embedding model factories behind the ModelProvider contract."""
+"""The ONE model-client chokepoint: GatewayModelProvider.
 
+Every chat and embedding model the service uses is built here, against exactly one upstream
+(GATEWAY_BASE_URL) with exactly one credential (GATEWAY_API_KEY, a scoped virtual key). This is the
+only module that imports `openai` and `langchain_openai`.
+
+Why every line of the constructors is explicit (GATEWAY-PLAN D1, D4, D8):
+- `base_url`, `api_key`, `organization=None`, `openai_proxy=None` and `output_version=None`: the
+  SDKs read OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_ORG_ID, OPENAI_PROXY, LC_OUTPUT_VERSION and
+  more from the environment when a value is not given. Explicit values mean the environment cannot
+  redirect or re-authenticate traffic. The SDKs still fall back to OPENAI_ORG_ID / OPENAI_PROJECT_ID
+  for a header even when the argument is None, so the request hook removes those two headers.
+- HTTP clients are built from the SDK's own classes with `trust_env=False` (no ambient proxies)
+  and `follow_redirects=False` (the key never follows a redirect off the Gateway), and carry the
+  correlation hooks (trace id out, call id logged).
+- `max_retries = MODEL_MAX_ATTEMPTS - 1`: the SDK is the ONE retry layer (the Gateway has none).
+- `use_responses_api=False`: no alias may steer ChatOpenAI to /v1/responses by looking like an
+  OpenAI model name.
+- Embeddings send raw strings (`check_embedding_ctx_length=False`) and `encoding_format=float`.
+"""
+
+from collections.abc import Awaitable, Callable, Mapping
 from functools import lru_cache
+from typing import Any
 
-from botocore.config import Config
-from langchain_aws import BedrockEmbeddings, ChatBedrockConverse
+import httpx
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from pydantic import SecretStr
 
-from rag_harness_service.core.config import GatewayBackend, Settings
+from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import ConfigurationError
-from rag_harness_service.gateway.router import ModelRouter
-from rag_harness_service.gateway.types import ModelKind, ModelRoute
+from rag_harness_service.core.tracing_guard import enforce_tracing_off
+from rag_harness_service.gateway.hooks import (
+    make_async_request_hook,
+    make_async_response_hook,
+    make_request_hook,
+    make_response_hook,
+)
+from rag_harness_service.gateway.preflight import GatewayReport, verify_gateway
 
-# langchain-openai refuses to build without a key; an unauthenticated LiteLLM proxy ignores it.
-_UNAUTHENTICATED_PROXY_KEY = SecretStr("unused-unauthenticated-proxy")
+# Headers the SDK adds from OPENAI_ORG_ID / OPENAI_PROJECT_ID even when the argument is None. A
+# Gateway key has no organisation; an ambient value must never reach the wire.
+AMBIENT_HEADERS = ("openai-organization", "openai-project")
+CHAT_CACHE_SIZE = 32
+EMBEDDINGS_CACHE_SIZE = 8
 
 
-def bedrock_client_config(settings: Settings) -> Config:
-    """FIPS is enabled only through botocore endpoint resolution; no URL is hard-coded."""
-    return Config(
-        region_name=settings.effective_region,
-        use_fips_endpoint=settings.use_fips,
-        retries={"mode": "standard", "total_max_attempts": settings.model_max_attempts},
-        connect_timeout=10,
-        read_timeout=settings.model_timeout_seconds,
-    )
+def _strip_ambient_headers(request: Any) -> None:
+    for name in AMBIENT_HEADERS:
+        if name in request.headers:
+            del request.headers[name]
+
+
+async def _strip_ambient_headers_async(request: Any) -> None:
+    _strip_ambient_headers(request)
+
+
+def _sync_hooks() -> dict[str, list[Callable[[Any], Any]]]:
+    return {
+        "request": [_strip_ambient_headers, make_request_hook()],
+        "response": [make_response_hook()],
+    }
+
+
+def _async_hooks() -> dict[str, list[Callable[[Any], Awaitable[None]]]]:
+    return {
+        "request": [_strip_ambient_headers_async, make_async_request_hook()],
+        "response": [make_async_response_hook()],
+    }
 
 
 class GatewayModelProvider:
-    def __init__(self, settings: Settings, router: ModelRouter | None = None) -> None:
+    """`transport` is a test hook for the SDK's HTTP clients (an httpx2-compatible transport: the
+    SDK is backed by httpx2); `verify_transport` is the same for `verify` (an httpx transport)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: Any | None = None,
+        verify_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        enforce_tracing_off()  # before any client exists: no prompt leaves through a tracer
+        base_url, api_key = settings.gateway_base_url, settings.gateway_api_key
+        if not base_url or api_key is None:
+            raise ConfigurationError(
+                "GATEWAY_BASE_URL and GATEWAY_API_KEY are required: every model call goes "
+                "through the Gateway."
+            )
         self._settings = settings
-        self._router = router or ModelRouter(settings)
-        # Late-bound so tests (and subclasses) can replace _build_chat / _build_embeddings.
-        self._chat_cached = lru_cache(maxsize=32)(
+        self._base_url: str = base_url
+        self._api_key: SecretStr = api_key
+        self._verify_transport = verify_transport
+        # Late-bound so tests can count builds. lru_cache never stores an exception.
+        self._chat_cached = lru_cache(maxsize=CHAT_CACHE_SIZE)(
             lambda alias, temperature: self._build_chat(alias, temperature)
         )
-        self._embed_cached = lru_cache(maxsize=32)(lambda alias: self._build_embeddings(alias))
+        self._embed_cached = lru_cache(maxsize=EMBEDDINGS_CACHE_SIZE)(
+            lambda alias, dimensions: self._build_embeddings(alias, dimensions)
+        )
+        client_args: dict[str, Any] = {"trust_env": False, "follow_redirects": False}
+        if transport is not None:
+            client_args["transport"] = transport
+        self._http_client = DefaultHttpxClient(event_hooks=_sync_hooks(), **client_args)
+        self._http_async_client = DefaultAsyncHttpxClient(event_hooks=_async_hooks(), **client_args)
 
-    def resolve(self, alias: str, kind: ModelKind) -> ModelRoute:
-        return self._router.resolve(alias, kind)
+    # ------------------------------------------------------------------ the ModelProvider contract
 
     def chat(self, alias: str, *, temperature: float = 0.0) -> BaseChatModel:
-        # Resolve first: an unknown alias raises here and lru_cache never stores exceptions.
-        self._router.resolve(alias, ModelKind.CHAT)
         return self._chat_cached(alias, round(temperature, 3))
 
     def embeddings(self, alias: str, *, dimensions: int | None = None) -> Embeddings:
-        if dimensions is not None:  # never drop it silently: it is part of the stored identity
-            raise ConfigurationError("EMBEDDING_DIMENSIONS is not supported by this provider")
-        self._router.resolve(alias, ModelKind.EMBEDDING)
-        return self._embed_cached(alias)
+        return self._embed_cached(alias, dimensions)
 
-    def _build_chat(self, alias: str, temperature: float) -> BaseChatModel:
-        route = self._router.resolve(alias, ModelKind.CHAT)
-        settings = self._settings
-        if route.backend is GatewayBackend.LITELLM:
-            return ChatOpenAI(
-                model=route.model_id,
-                base_url=settings.litellm_base_url,
-                api_key=settings.litellm_api_key or _UNAUTHENTICATED_PROXY_KEY,
-                timeout=settings.model_timeout_seconds,
-                max_retries=settings.model_max_attempts,
-                temperature=temperature,
-            )
-        return ChatBedrockConverse(
-            model=route.model_id,
-            region_name=settings.effective_region,
-            config=bedrock_client_config(settings),
-            endpoint_url=settings.bedrock_endpoint_url,
-            temperature=temperature,
+    async def verify(self, required_aliases: Mapping[str, str]) -> GatewayReport:
+        return await verify_gateway(
+            self._base_url,
+            self._api_key.get_secret_value(),
+            required_aliases,
+            transport=self._verify_transport,
         )
 
-    def _build_embeddings(self, alias: str) -> Embeddings:
-        route = self._router.resolve(alias, ModelKind.EMBEDDING)
+    async def aclose(self) -> None:
+        """Closes the HTTP clients. Idempotent; call after every user of a model is done."""
+        await self._http_async_client.aclose()
+        self._http_client.close()
+
+    # ------------------------------------------------------------------ construction
+
+    def _build_chat(self, alias: str, temperature: float) -> BaseChatModel:
         settings = self._settings
-        if route.backend is GatewayBackend.LITELLM:
-            return OpenAIEmbeddings(
-                model=route.model_id,
-                base_url=settings.litellm_base_url,
-                api_key=settings.litellm_api_key or _UNAUTHENTICATED_PROXY_KEY,
-                check_embedding_ctx_length=False,
-            )
-        return BedrockEmbeddings(
-            model_id=route.model_id,
-            region_name=settings.effective_region,
-            config=bedrock_client_config(settings),
-            endpoint_url=settings.bedrock_endpoint_url,
+        return ChatOpenAI(
+            model=alias,
+            base_url=self._base_url,
+            api_key=self._api_key,
+            organization=None,
+            openai_proxy=None,
+            use_responses_api=False,
+            output_version=None,
+            http_socket_options=(),
+            timeout=settings.model_timeout_seconds,
+            max_retries=settings.model_max_attempts - 1,
+            temperature=temperature,
+            http_client=self._http_client,
+            http_async_client=self._http_async_client,
+        )
+
+    def _build_embeddings(self, alias: str, dimensions: int | None) -> Embeddings:
+        settings = self._settings
+        return OpenAIEmbeddings(
+            model=alias,
+            base_url=self._base_url,
+            api_key=self._api_key,
+            organization=None,
+            openai_proxy=None,
+            check_embedding_ctx_length=False,
+            dimensions=dimensions,
+            model_kwargs={"encoding_format": "float"},
+            timeout=settings.model_timeout_seconds,
+            max_retries=settings.model_max_attempts - 1,
+            http_client=self._http_client,
+            http_async_client=self._http_async_client,
         )

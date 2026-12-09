@@ -19,10 +19,11 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from rag_harness_service.core.exceptions import ConfigurationError, ServiceError, UpstreamModelError
+from rag_harness_service.core.exceptions import ConfigurationError, ServiceError
 from rag_harness_service.core.safety import verify_citations
 from rag_harness_service.core.text import find_nul, strip_nul_deep
 from rag_harness_service.gateway.embeddings import embedding_identity
+from rag_harness_service.gateway.errors import upstream_failure
 from rag_harness_service.harness.context import HarnessContext, HarnessDeps
 from rag_harness_service.harness.memory.compaction import (
     count_units,
@@ -238,10 +239,7 @@ def make_synthesize_node(deps: HarnessDeps):
         except ServiceError:  # includes CircuitOpenError and unknown-alias errors
             raise
         except Exception as exc:
-            logger.error("synthesis model call failed", exc_info=True)
-            raise UpstreamModelError(
-                f"model call failed: {type(exc).__name__}", details={"alias": alias}
-            ) from exc
+            raise upstream_failure(exc, alias=alias, what="model call") from exc
 
         # Append the object the model returned: its id matches the streamed chunks, so the
         # messages-mode node-output emission is deduplicated instead of repeating the answer.

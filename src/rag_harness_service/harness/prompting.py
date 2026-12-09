@@ -2,7 +2,8 @@
 
 Chokepoint for the model-facing text: the system prompt is a single SystemMessage, followed by
 strictly alternating human/AI history, followed by ONE final human message that holds the
-untrusted-context block and the question (Bedrock Converse requires user/assistant alternation).
+untrusted-context block and the question (some providers behind the Gateway require strict
+user/assistant alternation).
 """
 
 import hashlib
@@ -36,7 +37,7 @@ def prompt_version(name: str = SYNTHESIZE_PROMPT) -> str:
 
 def message_text(message: BaseMessage) -> str:
     """Plain text of a message, NUL-free (model output is persisted and checkpointed; Postgres
-    cannot hold U+0000). Bedrock Converse chunks carry `[{"type": "text", "text": ...}]`."""
+    cannot hold U+0000). Some providers return content blocks `[{"type": "text", "text": ...}]`."""
     content = message.content
     if isinstance(content, str):
         return strip_nul(content)

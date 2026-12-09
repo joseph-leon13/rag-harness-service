@@ -21,9 +21,7 @@ api_router = APIRouter(prefix="/api/v1")
 @api_router.get("/health", tags=["health"])
 async def health(settings: Annotated[Settings, Depends(get_settings_dep)]) -> HealthResponse:
     """Liveness: never touches the database (it is the image HEALTHCHECK)."""
-    return HealthResponse(
-        environment=settings.environment.value, partition=settings.aws_partition.value
-    )
+    return HealthResponse(environment=settings.environment.value)
 
 
 @api_router.get("/ready", tags=["health"])

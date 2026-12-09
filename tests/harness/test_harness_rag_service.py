@@ -28,7 +28,7 @@ from rag_harness_service.repositories.memory import InMemoryFeedbackRepository
 from rag_harness_service.schemas.feedback import FeedbackRequest
 from rag_harness_service.schemas.rag import QueryRequest, ResumeRequest, RewindRequest
 from rag_harness_service.services.feedback import FeedbackService
-from rag_harness_service.services.rag import answer_model_name
+from rag_harness_service.services.rag import MAX_MODEL_ID_LENGTH, answer_model_name, clean_model_id
 from tests.harness.conftest import (
     DOC_TEXT,
     HIGH_CONFIDENCE_QUESTION,
@@ -267,6 +267,43 @@ def test_a_missing_empty_or_non_string_model_name_is_none(name):
     message = AIMessage(content="a", response_metadata={"model_name": name})
 
     assert answer_model_name([message]) is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("fast-local", "fast-local"),
+        ("  padded  ", "padded"),
+        ("a\x00b", "ab"),  # NUL: Postgres text cannot hold it
+        ("a\nb\rc\td\x1be", "abcde"),  # control characters
+        ("a\ud800b", "ab"),  # a lone surrogate cannot be encoded to UTF-8 for the database
+        ("a\u200bb", "ab"),  # invisible format characters
+        ("x" * 500, "x" * MAX_MODEL_ID_LENGTH),
+        ("\x00\n\t", None),
+        ("   ", None),
+    ],
+)
+def test_the_stored_model_id_is_printable_and_bounded(raw, expected):
+    assert clean_model_id(raw) == expected
+    message = AIMessage(content="a", response_metadata={"model_name": raw})
+    assert answer_model_name([message]) == expected
+    if expected is not None:
+        expected.encode("utf-8")  # always encodable: the Postgres path cannot reject it
+
+
+def test_the_model_id_bound_is_128_characters():
+    assert MAX_MODEL_ID_LENGTH == 128
+    assert len(clean_model_id("m" * 1000)) == 128
+
+
+async def test_a_hostile_gateway_model_name_is_stored_cleaned(stack_factory):
+    stack = stack_factory(synth_model_name="evil\x00name\n" + "y" * 400)
+    await stack.seed("doc-a", DOC_TEXT)
+
+    response = await stack.service.query(make_identity(), ask())
+
+    record = await stack.traces.get("tenant-a", response.trace_id)
+    assert record.model_id == "evilname" + "y" * (MAX_MODEL_ID_LENGTH - len("evilname"))
 
 
 def test_the_model_name_is_read_from_the_last_ai_message_only():
@@ -649,3 +686,22 @@ def test_internal_thread_key_is_tenant_user_hash_thread_and_collision_free():
     assert internal_thread_id(make_identity(user_id="a:b"), "t1") != internal_thread_id(
         make_identity(user_id="a"), "t1"
     )
+
+
+@pytest.mark.parametrize("values", [None, {}, {"model_alias": None}, {"model_alias": 5}])
+def test_a_checkpoint_without_a_usable_model_alias_is_refused_on_resume_and_replay(
+    stack_factory, values
+):
+    # resume and replay take the alias from checkpoint state; none (or a non-string) is not OK
+    stack = stack_factory()
+
+    with pytest.raises(UnknownModelAliasError):
+        stack.service._validate_checkpoint_alias(values)
+
+
+def test_a_checkpoint_alias_that_is_allowed_passes_and_one_that_is_not_is_refused(stack_factory):
+    stack = stack_factory()
+
+    stack.service._validate_checkpoint_alias({"model_alias": "smart"})
+    with pytest.raises(UnknownModelAliasError):
+        stack.service._validate_checkpoint_alias({"model_alias": "removed-since"})

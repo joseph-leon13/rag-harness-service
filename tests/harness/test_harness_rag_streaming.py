@@ -174,7 +174,7 @@ async def test_stream_final_matches_the_non_stream_response_shape(stack_factory)
     )
 
 
-# ---- message_text: Bedrock Converse chunks carry list content ---------------------------------
+# ---- message_text: some providers return chunks with list content ---------------------------
 
 
 def test_message_text_handles_string_and_block_list_content():

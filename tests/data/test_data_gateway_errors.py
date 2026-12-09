@@ -2,7 +2,8 @@
 
 import pytest
 
-from rag_harness_service.gateway.errors import describe_upstream_error
+from rag_harness_service.core.exceptions import UpstreamModelError
+from rag_harness_service.gateway.errors import KINDS, describe_upstream_error, upstream_failure
 
 
 class FakeResponse:
@@ -191,3 +192,109 @@ def test_absurd_body_and_response_types_do_not_crash():
     assert described["gateway_error_type"] is None and described["call_id"] is None
     for body in (object(), 3, b"x", {"error": BadDict()}):
         assert describe_upstream_error(StatusError(400, body=body))["kind"] == "rejected"
+
+
+# ---- an explicit kind carried on the exception ---------------------------------------------
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_an_explicit_kind_in_details_wins_over_inference(kind):
+    # The embedding tollgate raises UpstreamModelError(details={"kind": "malformed"}): no status,
+    # no SDK class name, so inference alone would say "unknown".
+    error = UpstreamModelError("x", details={"alias": "embed", "kind": kind})
+
+    assert describe_upstream_error(error)["kind"] == kind
+
+
+def test_an_explicit_kind_beats_a_status_the_same_exception_also_carries():
+    error = StatusError(500)
+    error.details = {"kind": "malformed"}
+
+    assert describe_upstream_error(error)["kind"] == "malformed"
+
+
+@pytest.mark.parametrize("bogus", ["nonsense", "", None, 7, ["rejected"], "REJECTED"])
+def test_an_unrecognised_explicit_kind_falls_back_to_inference(bogus):
+    error = StatusError(429)
+    error.details = {"kind": bogus}
+
+    assert describe_upstream_error(error)["kind"] == "throttled"
+
+
+def test_a_bare_exception_without_status_or_kind_is_unknown():
+    assert describe_upstream_error(ValueError("x"))["kind"] == "unknown"
+    assert describe_upstream_error(UpstreamModelError("x"))["kind"] == "unknown"
+
+
+def test_a_hostile_details_attribute_cannot_break_the_error_path():
+    class Hostile(Exception):
+        status_code = 400
+
+        @property
+        def details(self):
+            raise RuntimeError("boom")
+
+    assert describe_upstream_error(Hostile())["kind"] == "rejected"
+
+
+def test_the_kind_attribute_form_is_read_too():
+    class Tagged(Exception):
+        kind = "timeout"
+
+    assert describe_upstream_error(Tagged())["kind"] == "timeout"
+
+
+def test_the_tollgate_kind_survives_upstream_failure_logging(caplog):
+    error = upstream_failure(
+        UpstreamModelError("bad", details={"kind": "malformed"}), alias="embed", what="embedding"
+    )
+
+    assert error.details == {"alias": "embed", "kind": "malformed"}
+
+
+# ---- upstream_failure never logs or returns the exception text ------------------------------
+
+KEY_CANARY = "sk-canary-key-0123456789"
+PROMPT_CANARY = "PROMPT-CANARY tenant document text"
+
+
+class LeakyError(Exception):
+    status_code = 502
+
+    def __init__(self):
+        super().__init__(f"Error 502: {KEY_CANARY} echoed {PROMPT_CANARY}")
+        self.body = {"error": {"message": PROMPT_CANARY, "type": "server_error"}}
+
+
+@pytest.mark.parametrize("status", [None, 401, 403, 429, 500])
+def test_the_exception_text_reaches_neither_the_log_nor_the_returned_error(status, caplog):
+    import logging
+
+    exc = LeakyError()
+    exc.status_code = status
+    caplog.set_level(logging.INFO)
+
+    error = upstream_failure(exc, alias="fast", what="model call")
+
+    rendered = caplog.text + str(error) + repr(error) + repr(error.details) + error.message
+    assert KEY_CANARY not in rendered and PROMPT_CANARY not in rendered
+    assert "LeakyError" in caplog.text or status in (401, 403)  # the class name is logged
+
+
+def test_debug_adds_a_traceback_and_info_does_not(caplog):
+    import logging
+
+    try:
+        raise LeakyError()
+    except LeakyError as exc:
+        caught = exc
+
+    caplog.set_level(logging.INFO)
+    upstream_failure(caught, alias="fast", what="model call")
+    info_text = caplog.text
+    caplog.clear()
+    caplog.set_level(logging.DEBUG, logger="rag_harness_service.gateway.errors")
+    upstream_failure(caught, alias="fast", what="model call")
+
+    assert "Traceback" not in info_text and KEY_CANARY not in info_text
+    assert "Traceback" in caplog.text and "LeakyError" in caplog.text

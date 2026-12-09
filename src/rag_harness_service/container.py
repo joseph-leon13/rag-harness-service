@@ -5,6 +5,7 @@ PostgresDatabase pool). The lifespan owns every resource's lifetime, in an order
 (see `create_app`).
 """
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -24,9 +25,9 @@ from rag_harness_service.core.observability import configure_logging
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import IdentityProvider
 from rag_harness_service.core.security.providers import build_identity_provider
+from rag_harness_service.core.tracing_guard import enforce_tracing_off
 from rag_harness_service.gateway.client import GatewayModelProvider
 from rag_harness_service.gateway.types import ModelProvider
-from rag_harness_service.gateway.validation import validate_model_aliases
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.harness.graph import build_graph
 from rag_harness_service.harness.skills.loader import FileSkillLoader
@@ -52,6 +53,8 @@ from rag_harness_service.services.feedback import CandidateReviewService, Feedba
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.job_maintenance import JobMaintenance
 from rag_harness_service.services.rag import RagService
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,10 +87,12 @@ def build_container(
     identity_provider: IdentityProvider | None = None,
 ) -> Container:
     """Wire everything that does not need an open pool or checkpointer. Tests inject the two
-    providers. Nothing here touches the network: a bad alias or setting fails now, a bad database
-    fails in the lifespan."""
+    providers. Nothing here touches the network: a bad setting fails now; a bad database or
+    Gateway fails in the lifespan."""
+    enforce_tracing_off()  # every app, any provider: a tracer would ship prompts out
+    # The real provider needs GATEWAY_BASE_URL and GATEWAY_API_KEY and raises ConfigurationError
+    # without them, in every environment. It does no I/O here; `verify` runs in the lifespan.
     models = model_provider or GatewayModelProvider(settings)
-    validate_model_aliases(settings, models)
     breakers = BreakerRegistry(
         failure_threshold=settings.breaker_failure_threshold,
         reset_timeout_s=settings.breaker_reset_seconds,
@@ -154,11 +159,14 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The exit stack unwinds LIFO, and the order is load-bearing. Shutdown runs:
-        #   1. ingestion.aclose  (cancelled jobs are recorded as failed: the database must be open)
+        #   1. ingestion.aclose  (cancelled jobs are recorded as failed: the database must be open;
+        #      they may still be mid-call to the Gateway, so the model clients outlive them)
         #   2. job_maintenance.stop
         #   3. the checkpointer pool
         #   4. the application pool
+        #   5. models.aclose (the Gateway clients: nothing uses a model any more)
         async with AsyncExitStack() as stack:
+            stack.push_async_callback(container.models.aclose)
             if container.database is not None:
                 await container.database.open()
                 stack.push_async_callback(container.database.close)
@@ -166,6 +174,14 @@ def create_app(
             elif container.settings.checkpointer.value == CheckpointerKind.POSTGRES.value:
                 # Postgres used by the checkpointer alone: the same role and schema checks.
                 await verify_database_from_settings(container.settings)
+            # After the database check: a Gateway without its database, or without the configured
+            # aliases, refuses to start (the process exits and the orchestrator restarts it).
+            report = await container.models.verify(container.settings.required_aliases)
+            logger.info(
+                "gateway verified: litellm_version=%s aliases=%d",
+                report.version,
+                len(report.aliases),
+            )
             checkpointer = await stack.enter_async_context(container.checkpointer_factory.open())
             graph = build_graph(container.deps, checkpointer)
             rag = RagService(

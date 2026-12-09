@@ -2,9 +2,9 @@
 
 import os
 import re
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 from functools import lru_cache
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import parse_qsl, urlsplit
 
@@ -19,16 +19,6 @@ class Environment(StrEnum):
     DEVELOPMENT = "development"
     STAGING = "staging"
     PRODUCTION = "production"
-
-
-class AwsPartition(StrEnum):
-    COMMERCIAL = "aws"
-    GOVCLOUD = "aws-us-gov"
-
-
-class GatewayBackend(StrEnum):
-    LITELLM = "litellm"
-    BEDROCK_DIRECT = "bedrock_direct"
 
 
 class StorageBackend(StrEnum):
@@ -59,9 +49,21 @@ MIN_JWT_SECRET_LENGTH: Final = 32
 MAX_EMBEDDING_PREFIX_LENGTH: Final = 512
 # Aliases are ASCII names without spaces; `|` is excluded so an embedding identity cannot collide.
 ALIAS_PATTERN: Final = re.compile(r"[A-Za-z0-9._:-]+")
-DEFAULT_REGION: Final = {
-    AwsPartition.COMMERCIAL: "us-east-1",
-    AwsPartition.GOVCLOUD: "us-gov-west-1",
+# Variables of the deleted provider-direct paths. A non-empty one is a startup error, not a silent
+# no-op: a stale `.env` must not look like it still configures the service. AWS_REGION is NOT here:
+# it is an ambient variable on many machines and is simply ignored (set it on the Gateway).
+_ADR_FIPS: Final = "docs/adr/0003-fips-and-govcloud-not-configured-here.md"
+REMOVED_SETTINGS: Final[dict[str, str]] = {
+    "gateway_backend": "GATEWAY_BASE_URL and GATEWAY_API_KEY (every model call uses the Gateway)",
+    "litellm_base_url": "GATEWAY_BASE_URL",
+    "litellm_api_key": "GATEWAY_API_KEY",
+    "aws_partition": f"nothing: FIPS and GovCloud are no longer configured here (see {_ADR_FIPS})",
+    "bedrock_endpoint_url": f"nothing: Bedrock is reached through the Gateway (see {_ADR_FIPS})",
+    "bedrock_use_fips": f"nothing: FIPS is no longer configured here (see {_ADR_FIPS})",
+    "model_catalog_path": "the Gateway config (docker/litellm/config.yaml)",
+    "model_catalog_overrides": "the Gateway config (docker/litellm/config.yaml)",
+    "enable_reducto": "nothing: the Reducto parser stub was deleted",
+    "reducto_api_key": "nothing: the Reducto parser stub was deleted",
 }
 
 
@@ -96,22 +98,10 @@ class Settings(BaseSettings):
     jwt_leeway_seconds: int = Field(default=30, ge=0, le=300)
     admin_role: str = "admin"
 
-    # Gateway
-    aws_partition: AwsPartition = AwsPartition.COMMERCIAL
-    aws_region: str | None = None
-    gateway_backend: GatewayBackend = GatewayBackend.BEDROCK_DIRECT
-    bedrock_endpoint_url: str | None = (
-        None  # optional override; otherwise botocore resolves (FIPS in gov)
-    )
-    bedrock_use_fips: bool | None = None  # None => True iff partition is aws-us-gov
-    litellm_base_url: str | None = None
-    litellm_api_key: SecretStr | None = None
-    model_catalog_path: Path | None = (
-        None  # YAML: {aws: {alias: {kind, model_id}}, aws-us-gov: {...}}
-    )
-    model_catalog_overrides: dict[str, str] = Field(
-        default_factory=dict
-    )  # JSON env: alias -> model_id
+    # Gateway: the only way this service reaches a model. Both or neither (an unset pair is valid
+    # for Settings alone; the real provider refuses to be built without them).
+    gateway_base_url: str | None = None  # OpenAI-compatible base, e.g. http://gateway:4000/v1
+    gateway_api_key: SecretStr | None = None  # env or secrets file "gateway_api_key"
     chat_alias_fast: str = "fast"
     chat_alias_synthesis: str = "smart"
     embedding_alias: str = "embed"
@@ -156,8 +146,6 @@ class Settings(BaseSettings):
     chunk_overlap: int = Field(default=150, ge=0)
     embed_batch_size: int = Field(default=32, ge=1, le=256)
     embed_concurrency: int = Field(default=4, ge=1, le=32)
-    enable_reducto: bool = False
-    reducto_api_key: SecretStr | None = None
 
     # Eval
     eval_max_samples: int = Field(default=50, ge=1, le=1000)
@@ -185,16 +173,6 @@ class Settings(BaseSettings):
     ingest_job_lease_seconds: float = Field(default=300.0, ge=30, le=86_400)
     ingest_heartbeat_seconds: float = Field(default=30.0, ge=1, le=3_600)
 
-    @property
-    def effective_region(self) -> str:
-        return self.aws_region or DEFAULT_REGION[self.aws_partition]
-
-    @property
-    def use_fips(self) -> bool:
-        if self.bedrock_use_fips is not None:
-            return self.bedrock_use_fips
-        return self.aws_partition is AwsPartition.GOVCLOUD
-
     @field_validator("chat_aliases_allowed", mode="before")
     @classmethod
     def _split_chat_aliases(cls, value: Any) -> Any:
@@ -216,6 +194,63 @@ class Settings(BaseSettings):
     def _embedding_alias_is_a_plain_name(cls, value: str) -> str:
         if not ALIAS_PATTERN.fullmatch(value):
             raise ValueError("EMBEDDING_ALIAS may use only letters, digits, and . _ : -")
+        return value
+
+    @field_validator("chat_alias_fast", "chat_alias_synthesis", "eval_judge_alias")
+    @classmethod
+    def _chat_alias_is_a_plain_name(cls, value: str | None) -> str | None:
+        # Aliases travel to the Gateway as the request's `model` value: plain names only.
+        if value is not None and not ALIAS_PATTERN.fullmatch(value):
+            raise ValueError("chat aliases may use only letters, digits, and . _ : -")
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_settings(cls, values: Any) -> Any:
+        """A deleted setting must stop startup (S1), wherever it was set: the process environment,
+        a .env file or an init argument. Empty values are an unedited .env.example and pass."""
+        found: set[str] = set()
+        sources = [os.environ.items()]
+        if isinstance(values, Mapping):
+            sources.append(values.items())
+        for items in sources:
+            for key, value in items:
+                name = str(key).lower()
+                if name in REMOVED_SETTINGS and value is not None and value != "":
+                    found.add(name)
+        if found:
+            # Names only: a value (a key, a URL) is never echoed.
+            raise ValueError(
+                "removed setting(s) present: "
+                + "; ".join(f"{n.upper()} -> use {REMOVED_SETTINGS[n]}" for n in sorted(found))
+            )
+        return values
+
+    @field_validator("gateway_base_url")
+    @classmethod
+    def _gateway_base_url_is_strict(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from rag_harness_service.gateway.bootstrap import plain_http_host_is_safe
+
+        problem = _gateway_url_problem(value, plain_http_host_is_safe)
+        if problem:
+            raise ValueError(f"GATEWAY_BASE_URL {problem}")
+        return value
+
+    @field_validator("gateway_api_key")
+    @classmethod
+    def _gateway_api_key_is_a_header_value(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        key = value.get_secret_value()
+        if not key or not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
+            # The key is sent as an HTTP header: CR, LF, control, non-ASCII or whitespace
+            # characters are refused here and never echoed.
+            raise ValueError(
+                "GATEWAY_API_KEY must be non-empty printable ASCII without whitespace or control "
+                "characters"
+            )
         return value
 
     @field_validator("embedding_query_prefix", "embedding_document_prefix")
@@ -243,11 +278,19 @@ class Settings(BaseSettings):
         return frozenset(alias for alias in (*roles, *self.chat_aliases_allowed) if alias)
 
     @property
-    def required_aliases(self) -> tuple[str, ...]:
-        """Every alias the service will call, for the Gateway startup check."""
-        chat = (self.chat_alias_fast, self.chat_alias_synthesis, self.eval_judge_alias)
-        aliases = (*chat, *self.chat_aliases_allowed, self.embedding_alias)
-        return tuple(dict.fromkeys(alias for alias in aliases if alias))
+    def required_aliases(self) -> Mapping[str, str]:
+        """{setting name: alias} for every alias the service will call, for the startup check
+        (the name lets the refusal point at the setting to fix)."""
+        required: dict[str, str] = {
+            "CHAT_ALIAS_FAST": self.chat_alias_fast,
+            "CHAT_ALIAS_SYNTHESIS": self.chat_alias_synthesis,
+        }
+        if self.eval_judge_alias:
+            required["EVAL_JUDGE_ALIAS"] = self.eval_judge_alias
+        for alias in self.chat_aliases_allowed:
+            required[f"CHAT_ALIASES_ALLOWED[{alias}]"] = alias
+        required["EMBEDDING_ALIAS"] = self.embedding_alias
+        return required
 
     @model_validator(mode="after")
     def _validate(self) -> "Settings":
@@ -258,15 +301,8 @@ class Settings(BaseSettings):
                     "JWT_SECRET must be a non-default secret of at least "
                     f"{MIN_JWT_SECRET_LENGTH} characters outside ENVIRONMENT=development"
                 )
-        if self.aws_partition is AwsPartition.GOVCLOUD:
-            if not self.effective_region.startswith("us-gov-"):
-                raise ValueError("aws-us-gov partition requires a us-gov-* region")
-            if self.bedrock_use_fips is False:
-                raise ValueError("FIPS endpoints are mandatory on aws-us-gov")
-            if self.enable_reducto:
-                raise ValueError("Reducto is blocked on aws-us-gov")
-        if self.gateway_backend is GatewayBackend.LITELLM and not self.litellm_base_url:
-            raise ValueError("GATEWAY_BACKEND=litellm requires LITELLM_BASE_URL")
+        if (self.gateway_base_url is None) != (self.gateway_api_key is None):
+            raise ValueError("GATEWAY_BASE_URL and GATEWAY_API_KEY must be set together")
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE")
         if self.retrieval_candidate_k < self.retrieval_top_k:
@@ -308,6 +344,29 @@ class Settings(BaseSettings):
                 "INGEST_JOB_LEASE_SECONDS must be at least 3x INGEST_HEARTBEAT_SECONDS"
             )
         return self
+
+
+def _gateway_url_problem(url: str, plain_http_host_is_safe: Callable[[str], bool]) -> str | None:
+    """Why `url` is not an acceptable Gateway base URL, or None. Never echoes the URL."""
+    if not url.isascii() or not url.isprintable() or any(c.isspace() or c == "\\" for c in url):
+        return "must be printable ASCII without spaces, control characters or backslashes"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port  # raises ValueError for a non-numeric or out-of-range port
+    except ValueError:
+        return "is not a valid URL (check the host and port)"
+    if parts.scheme not in {"http", "https"} or not host:
+        return "must be an http(s) URL with a host"
+    if port == 0:
+        return "has an invalid port"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "must not carry credentials (userinfo)"
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        return "must not carry a query or a fragment"
+    if parts.scheme == "http" and not plain_http_host_is_safe(host):
+        return "may use plain http only for a loopback address or a single-label host name"
+    return None
 
 
 def _query_carries_password(query: str) -> bool:

@@ -67,7 +67,7 @@ class RecordingJobs(InMemoryJobRepository):
 
 class FailingEmbeddings(HashingEmbeddings):
     def embed_documents(self, texts):
-        raise RuntimeError("bedrock exploded " + "x" * 800)
+        raise RuntimeError("upstream exploded " + "x" * 800)
 
 
 class BlockingEmbeddings(HashingEmbeddings):
@@ -258,14 +258,14 @@ async def test_embedding_failure_marks_job_failed_with_generic_error():
     assert jobs.history == [JobStatus.RUNNING, JobStatus.FAILED]
     assert failed.status is JobStatus.FAILED
     assert failed.error == "ingestion failed (RuntimeError)"
-    assert "bedrock" not in failed.error
+    assert "upstream" not in failed.error
     assert await vectors.count("tenant-a") == 0
 
 
 class LeakyEmbeddings(HashingEmbeddings):
     def embed_documents(self, texts):
         raise RuntimeError(
-            "request id req-9f8e arn:aws:bedrock:us-east-1:123456789012:model/x "
+            "request id req-9f8e arn:aws:service:us-east-1:123456789012:model/x "
             "https://internal.example/embed"
         )
 

@@ -62,6 +62,24 @@ def test_configure_logging_sets_level():
         root.setLevel(before[1])
 
 
+@pytest.mark.parametrize("level", ["DEBUG", "INFO", "WARNING", "ERROR"])
+def test_configure_logging_silences_the_http_libraries_per_call_url_lines(level):
+    # httpx/httpx2 log "HTTP Request: POST <url>" at INFO: that would put the Gateway URL in every
+    # log. At DEBUG the service still logs its own lines.
+    names = ("httpx", "httpx2", "httpcore", "rag_harness_service")
+    before = {name: logging.getLogger(name).level for name in names}
+    root_before = logging.getLogger().level
+    try:
+        configure_logging(level)
+        for name in ("httpx", "httpx2", "httpcore"):
+            assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING
+        assert logging.getLogger("rag_harness_service").level == getattr(logging, level)
+    finally:
+        for name, old in before.items():
+            logging.getLogger(name).setLevel(old)
+        logging.getLogger().setLevel(root_before)
+
+
 def test_no_trace_id_outside_a_scope():
     assert current_trace_id() is None
 

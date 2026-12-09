@@ -589,3 +589,75 @@ def test_the_gateway_healthcheck_command_really_requires_healthy_and_connected()
     assert run_healthcheck(404, ok) == 1
     assert run_healthcheck(200, b"not json") == 1
     assert run_healthcheck(200, b"[]") == 1
+
+
+# ---- the app's Gateway wiring, and exact mounts -----------------------------------------------
+
+
+def test_app_reaches_the_gateway_by_service_name_over_a_shared_network_not_a_host_mapping():
+    from urllib.parse import urlsplit
+
+    url = urlsplit(SERVICES["app"]["environment"]["GATEWAY_BASE_URL"])
+    published = {str(p).split(":")[-1] for p in SERVICES["gateway"]["ports"]}
+
+    assert (url.scheme, url.hostname, url.port, url.path) == ("http", "gateway", 4000, "/v1")
+    assert url.hostname in SERVICES  # a compose service name, resolved by Docker DNS
+    assert str(url.port) in published  # the CONTAINER port (4000), not the host one (54000)
+    assert url.port != 54000
+    assert set(SERVICES["app"]["networks"]) & set(SERVICES["gateway"]["networks"]) == {
+        "gatewayfront"
+    }
+    assert "gateway_api_key" in {
+        s if isinstance(s, str) else s["source"] for s in SERVICES["app"]["secrets"]
+    }
+
+
+def test_the_app_environment_names_are_settings_or_file_pointers():
+    from rag_harness_service.core.config import Settings
+
+    fields = {name.upper() for name in Settings.model_fields}
+    for key in SERVICES["app"]["environment"]:
+        assert key in fields or key.endswith("_FILE"), key
+    assert {"GATEWAY_BASE_URL", "STORAGE_BACKEND", "CHECKPOINTER", "DATABASE_URL"} <= set(
+        SERVICES["app"]["environment"]
+    )
+
+
+def test_the_app_environment_loads_as_valid_settings():
+    from rag_harness_service.core.config import Settings
+
+    environment = SERVICES["app"]["environment"]
+    values = {key.lower(): value for key, value in environment.items()}
+    settings = Settings(_env_file=None, gateway_api_key="sk-test-key-0123456789", **values)
+
+    assert settings.gateway_base_url == "http://gateway:4000/v1"
+
+
+def test_the_exact_mounts_of_every_service():
+    # Pinned, not denylisted: a mount of ANY ancestor of secrets/ (".", "..", a parent directory)
+    # or any new mount fails here, whatever its spelling.
+    mounts = {name: [str(v) for v in svc.get("volumes", [])] for name, svc in SERVICES.items()}
+
+    assert mounts == {
+        "db": [
+            "pgdata:/var/lib/postgresql/data",
+            "./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro",
+        ],
+        "migrate": [],
+        "gateway-db": ["gwdata:/var/lib/postgresql/data"],
+        "gateway": [
+            "./docker/litellm/entrypoint.sh:/entrypoint.sh:ro",
+            "./docker/litellm/config.yaml:/app/config.yaml:ro",
+        ],
+        "gateway-bootstrap": ["./docker/litellm/keys.yaml:/etc/rag-gateway/keys.yaml:ro"],
+        "app": [],
+    }
+
+
+def test_app_migrate_and_bootstrap_share_one_image_built_from_the_same_source():
+    # gateway-bootstrap runs bootstrap.py from the app image: one rebuild must refresh all three.
+    builds = {name: SERVICES[name].get("build") for name in ("app", "migrate", "gateway-bootstrap")}
+
+    assert all(build == {"context": ".", "target": "runtime"} for build in builds.values())
+    assert {SERVICES[name]["image"] for name in builds} == {"rag-harness-service:dev"}
+    assert "rebuild" in (ROOT / "docker-compose.yml").read_text(encoding="utf-8")

@@ -1,10 +1,10 @@
-"""Deterministic fakes: no network, no AWS."""
+"""Deterministic fakes: no network, no model provider."""
 
 import hashlib
 import re
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 import jwt
@@ -15,9 +15,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from rag_harness_service.core.config import AwsPartition, GatewayBackend, Settings
-from rag_harness_service.core.exceptions import UnknownModelAliasError
-from rag_harness_service.gateway.types import ModelKind, ModelRoute
+from rag_harness_service.core.config import Settings
+from rag_harness_service.gateway.preflight import GatewayReport
 
 TEST_JWT_SECRET = "test-only-secret-" + "x" * 40
 # pydantic-settings treats `_secrets_dir=None` as "use the class default", so hermeticity (a
@@ -132,45 +131,48 @@ class HashingEmbeddings(Embeddings):
 
 
 class FakeModelProvider:
+    """Serves any alias (the Gateway, not the provider, decides what exists). `verify` records the
+    mapping it was given and raises `verify_error` when set; `events` records `verify` and
+    `aclose` so tests can assert startup and shutdown order."""
+
     def __init__(
         self,
         *,
         chat: dict[str, BaseChatModel] | None = None,
         default_chat: BaseChatModel | None = None,
         embeddings: Embeddings | None = None,
-        chat_aliases: Sequence[str] = ("fast", "smart", "judge"),
-        embedding_aliases: Sequence[str] = ("embed",),
+        verify_error: Exception | None = None,
+        events: list[str] | None = None,
     ) -> None:
         self._chat = dict(chat or {})
         self._default = default_chat or ScriptedChatModel()
         self._embeddings = embeddings or HashingEmbeddings()
-        self._kinds = {a: ModelKind.CHAT for a in chat_aliases} | {
-            a: ModelKind.EMBEDDING for a in embedding_aliases
-        }
+        self.verify_error = verify_error
+        self.events: list[str] = events if events is not None else []
         self.requested: list[tuple[str, float | None]] = []
         self.embedding_dimensions: list[int | None] = []
-
-    def resolve(self, alias: str, kind: ModelKind) -> ModelRoute:
-        if self._kinds.get(alias) is not kind:
-            raise UnknownModelAliasError(f"unknown {kind.value} alias", details={"alias": alias})
-        return ModelRoute(
-            alias=alias,
-            kind=kind,
-            model_id=f"fake/{alias}",
-            backend=GatewayBackend.BEDROCK_DIRECT,
-            partition=AwsPartition.COMMERCIAL,
-        )
+        self.verified: list[dict[str, str]] = []
+        self.closed = False
 
     def chat(self, alias: str, *, temperature: float = 0.0) -> BaseChatModel:
-        self.resolve(alias, ModelKind.CHAT)
         self.requested.append((alias, temperature))
         return self._chat.get(alias, self._default)
 
     def embeddings(self, alias: str, *, dimensions: int | None = None) -> Embeddings:
-        self.resolve(alias, ModelKind.EMBEDDING)
         self.requested.append((alias, None))
         self.embedding_dimensions.append(dimensions)
         return self._embeddings
+
+    async def verify(self, required_aliases: Mapping[str, str]) -> GatewayReport:
+        self.events.append("verify")
+        self.verified.append(dict(required_aliases))
+        if self.verify_error is not None:
+            raise self.verify_error
+        return GatewayReport(version="fake", aliases=tuple(sorted(set(required_aliases.values()))))
+
+    async def aclose(self) -> None:
+        self.events.append("aclose")
+        self.closed = True
 
 
 def pdf_with_text(text_stream: bytes) -> bytes:

@@ -101,10 +101,6 @@ class UnsupportedMediaTypeError(InvalidRequestError):
     code = "UNSUPPORTED_MEDIA_TYPE"
 
 
-class ParserUnavailableError(InvalidRequestError):
-    code = "PARSER_UNAVAILABLE"
-
-
 class LimitExceededError(InvalidRequestError):
     code = "LIMIT_EXCEEDED"
 

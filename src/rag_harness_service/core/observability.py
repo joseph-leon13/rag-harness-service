@@ -11,6 +11,12 @@ from typing import Any
 
 LOGGER_NAME = "rag_harness_service"
 _logger = logging.getLogger(f"{LOGGER_NAME}.span")
+# HTTP libraries log "HTTP Request: POST <full url>" at INFO on every call: the Gateway URL (and,
+# with a misconfigured URL, anything in it) would land in every log. WARNING keeps their real
+# problems and drops the per-call line; the service logs its own `gateway_call` line.
+# httpx2/httpcore2 are what the OpenAI SDK really runs on; their DEBUG lines carry response headers
+# (including the Gateway's x-litellm-model-api-base) and connect host/port.
+QUIET_HTTP_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2")
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -22,6 +28,15 @@ def configure_logging(level: str = "INFO") -> None:
         logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger(LOGGER_NAME).setLevel(numeric)
     root.setLevel(numeric)
+    quiet = max(numeric, logging.WARNING)
+    # By prefix: a child logger that already carries its own level would otherwise stay loud.
+    names = set(QUIET_HTTP_LOGGERS) | {
+        name
+        for name in list(logging.root.manager.loggerDict)
+        if name.split(".")[0] in QUIET_HTTP_LOGGERS
+    }
+    for name in names:
+        logging.getLogger(name).setLevel(quiet)
 
 
 @contextmanager

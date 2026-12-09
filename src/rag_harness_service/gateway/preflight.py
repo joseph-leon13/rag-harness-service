@@ -5,6 +5,7 @@ Definitive refusals raise ConfigurationError; transport errors, timeouts and 5xx
 ServiceUnavailableError. No message or exception carries the key or the URL.
 """
 
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -13,7 +14,14 @@ import httpx
 
 from rag_harness_service.core.exceptions import ConfigurationError, ServiceUnavailableError
 
-VERSION_HEADER = "x-litellm-version"
+# The readiness body carries `litellm_version` (the Gateway config sets
+# allow_public_health_readiness_details: true). The `x-litellm-version` header is NOT set on that
+# route, only on model-API responses, so it cannot identify the Gateway here.
+VERSION_FIELD = "litellm_version"
+_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+# `db` values that mean "configured but not working": a stalled connection is as unusable as a
+# disconnected one.
+_DB_BROKEN = frozenset({"disconnected", "stalled"})
 _CONNECT_TIMEOUT_SECONDS = 3.0
 _TOTAL_TIMEOUT_SECONDS = 10.0
 
@@ -70,14 +78,17 @@ def _check_readiness(response: httpx.Response) -> str:
             f"The Gateway readiness check answered HTTP {response.status_code}; "
             "GATEWAY_BASE_URL does not look like a LiteLLM Gateway."
         )
-    version = response.headers.get(VERSION_HEADER)
-    if not version:
-        raise ConfigurationError(
-            f"The readiness response has no {VERSION_HEADER} header: GATEWAY_BASE_URL is not a "
-            "LiteLLM Gateway."
-        )
     body = _json(response, "readiness")
-    if not isinstance(body, dict) or body.get("status") != "healthy":
+    raw_version = body.get(VERSION_FIELD) if isinstance(body, dict) else None
+    # Compared as a plain string without a leading `v` (the image tag is `v1.112.3`, the Gateway
+    # reports `1.112.3`).
+    version = raw_version.strip().removeprefix("v") if isinstance(raw_version, str) else ""
+    if not _VERSION_PATTERN.fullmatch(version):
+        raise ConfigurationError(
+            f"The readiness response has no usable {VERSION_FIELD}: GATEWAY_BASE_URL is not a "
+            "LiteLLM Gateway (or its allow_public_health_readiness_details is off)."
+        )
+    if body.get("status") != "healthy":
         raise ConfigurationError("The Gateway reports that it is not healthy.")
     database = body.get("db")
     if database == "connected":
@@ -86,6 +97,8 @@ def _check_readiness(response: httpx.Response) -> str:
         raise ConfigurationError(
             "The Gateway has no database; virtual keys need one (configure DATABASE_URL on it)."
         )
+    if isinstance(database, str) and database.lower() in _DB_BROKEN:
+        raise ConfigurationError(f"The Gateway database is not connected (it reports {database}).")
     raise ConfigurationError("The Gateway database is not connected.")
 
 

@@ -5,10 +5,11 @@ embed the query behind the breaker -> tenant + clearance scoped search -> redact
 
 from dataclasses import dataclass
 
-from rag_harness_service.core.exceptions import ServiceError, UpstreamModelError
+from rag_harness_service.core.exceptions import ServiceError
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
+from rag_harness_service.gateway.errors import upstream_failure
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.models.domain import RetrievedChunk
 
@@ -33,9 +34,7 @@ async def retrieve_with_diagnostics(
     except ServiceError:  # includes CircuitOpenError: never relabel it as an upstream failure
         raise
     except Exception as exc:
-        raise UpstreamModelError(
-            f"embedding call failed: {type(exc).__name__}", details={"alias": alias}
-        ) from exc
+        raise upstream_failure(exc, alias=alias, what="embedding call") from exc
 
     embedding_model = embedding_identity(spec)
     allowed = identity.readable_classifications()

@@ -109,7 +109,7 @@ def test_an_unset_dimension_is_never_passed_to_the_provider_at_all():
 
 
 def test_the_alias_requested_from_the_provider_is_the_spec_alias():
-    provider = FakeModelProvider(embeddings=ScriptedEmbeddings(), embedding_aliases=("embed-x",))
+    provider = FakeModelProvider(embeddings=ScriptedEmbeddings())
 
     build_embedder(provider, EmbeddingSpec(alias="embed-x"))
 
@@ -411,3 +411,54 @@ async def test_the_configured_dimension_rejects_a_model_of_another_width_at_inge
 
     assert (await service.get_job(ALICE, job.job_id)).status is JobStatus.FAILED
     assert await vectors.count("tenant-a") == 0
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        KeyError("data"),
+        TypeError("'NoneType' object is not iterable"),  # `data` present but null
+        AttributeError("'str' object has no attribute 'model_dump'"),  # a 200 that is not JSON
+        IndexError("list index out of range"),  # an empty `data` list read for a single query
+    ],
+    ids=lambda failure: type(failure).__name__,
+)
+async def test_every_shape_error_of_the_sdk_is_a_malformed_response_with_kind_malformed(failure):
+    embedder, _ = make(ScriptedEmbeddings(raises=failure))
+
+    for call in (
+        lambda: embedder.embed_documents(["a"]),
+        lambda: embedder.embed_query("q"),
+        lambda: embedder.aembed_documents(["a"]),
+        lambda: embedder.aembed_query("q"),
+    ):
+        with pytest.raises(UpstreamModelError) as error:
+            result = call()
+            if hasattr(result, "__await__"):
+                await result
+        assert error.value.details["kind"] == "malformed"
+        assert error.value.__cause__ is failure  # chained, so a log shows what really happened
+
+
+async def test_a_transport_or_status_error_is_not_relabelled_malformed():
+    class Unreachable(Exception):
+        pass
+
+    embedder, _ = make(ScriptedEmbeddings(raises=Unreachable("down")))
+
+    with pytest.raises(Unreachable):
+        await embedder.aembed_documents(["a"])
+
+
+async def test_a_caller_bug_is_not_relabelled_as_a_malformed_response():
+    # the TypeError comes from building the request ("" + None), not from parsing a response
+    embedder, _ = make(ScriptedEmbeddings())
+
+    with pytest.raises(TypeError):
+        embedder.embed_documents([None])
+    with pytest.raises(TypeError):
+        embedder.embed_query(None)
+    with pytest.raises(TypeError):
+        await embedder.aembed_documents([None])
+    with pytest.raises(TypeError):
+        await embedder.aembed_query(None)

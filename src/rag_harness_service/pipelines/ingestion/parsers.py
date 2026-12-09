@@ -9,13 +9,7 @@ from typing import Final
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from rag_harness_service.core.config import AwsPartition, Settings
-from rag_harness_service.core.exceptions import (
-    ConfigurationError,
-    IngestionError,
-    ParserUnavailableError,
-    UnsupportedMediaTypeError,
-)
+from rag_harness_service.core.exceptions import IngestionError, UnsupportedMediaTypeError
 from rag_harness_service.core.text import strip_nul
 
 ALLOWED_SUFFIXES: Final = frozenset({".txt", ".md", ".csv", ".json", ".pdf"})
@@ -90,17 +84,3 @@ def parse_bytes(data: bytes, *, filename: str, content_type: str | None) -> Pars
         media_type=media_type,
         metadata={strip_nul(key): strip_nul(value) for key, value in metadata.items()},
     )
-
-
-class ReductoParser:
-    """Stub. Never usable on aws-us-gov; unconfigured use is a ConfigurationError."""
-
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-
-    def parse(self, data: bytes, *, filename: str) -> ParsedDocument:
-        if self._settings.aws_partition is AwsPartition.GOVCLOUD:
-            raise ParserUnavailableError("Reducto is blocked on aws-us-gov")
-        if not self._settings.enable_reducto or self._settings.reducto_api_key is None:
-            raise ConfigurationError("Reducto is not configured (ENABLE_REDUCTO, REDUCTO_API_KEY)")
-        raise ParserUnavailableError("Reducto parsing is not implemented in phase 1")

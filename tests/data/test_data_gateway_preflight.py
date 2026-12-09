@@ -11,7 +11,7 @@ from rag_harness_service.gateway.preflight import GatewayReport, verify_gateway
 
 BASE = "http://gateway:4000/v1"
 KEY = "sk-secret-service-key-123"
-HEALTHY = {"status": "healthy", "db": "connected"}
+HEALTHY = {"status": "healthy", "db": "connected", "litellm_version": "1.112.2"}
 MODELS = {"data": [{"id": "fast"}, {"id": "smart"}, {"id": "embed-titan-v2"}]}
 
 
@@ -20,9 +20,7 @@ class Gateway:
 
     def __init__(self, readiness=None, models=None):
         self.requests: list[httpx.Request] = []
-        self.readiness = readiness or httpx.Response(
-            200, json=HEALTHY, headers={"x-litellm-version": "1.112.2"}
-        )
+        self.readiness = readiness or httpx.Response(200, json=HEALTHY)
         self.models = models or httpx.Response(200, json=MODELS)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -37,9 +35,12 @@ class Gateway:
         return httpx.MockTransport(self)
 
 
-def ready(body=HEALTHY, headers=None, status=200):
-    headers = {"x-litellm-version": "1.112.2"} if headers is None else headers
-    return httpx.Response(status, json=body, headers=headers)
+def ready(body=HEALTHY, version="1.112.2", status=200):
+    """A readiness response. The version lives in the BODY (`litellm_version`), never in a header:
+    the Gateway sets x-litellm-version on model-API responses only. `version=None` omits it."""
+    if isinstance(body, dict) and version is not None:
+        body = {**body, "litellm_version": version}
+    return httpx.Response(status, json=body)
 
 
 async def run(gateway, required=("fast", "embed-titan-v2")):
@@ -86,10 +87,45 @@ async def test_v3_no_database_is_refused_with_the_virtual_key_reason():
     assert len(gateway.requests) == 1  # the key is never sent
 
 
-async def test_v4_missing_version_header_is_not_a_litellm_gateway():
-    gateway = Gateway(readiness=ready(headers={}))
+@pytest.mark.parametrize("version", [None, "", "  ", "x y", "1.0\nInjected", "v", "a" * 65])
+async def test_v4_missing_or_unusable_body_version_is_not_a_litellm_gateway(version):
+    body = {"status": "healthy", "db": "connected"}
+    if version is not None:
+        body["litellm_version"] = version
+    gateway = Gateway(readiness=httpx.Response(200, json=body))
 
     with pytest.raises(ConfigurationError, match="not a LiteLLM Gateway"):
+        await run(gateway)
+    assert len(gateway.requests) == 1  # the key is never sent
+
+
+async def test_v4_the_version_header_alone_does_not_identify_the_gateway():
+    # The Gateway sets x-litellm-version on model-API responses, not on readiness: a server that
+    # only copies the header must not pass, and a real Gateway is not required to send it.
+    only_header = httpx.Response(
+        200,
+        json={"status": "healthy", "db": "connected"},
+        headers={"x-litellm-version": "1.112.2"},
+    )
+    with pytest.raises(ConfigurationError, match="not a LiteLLM Gateway"):
+        await run(Gateway(readiness=only_header))
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1.112.3", "1.112.3"), ("v1.112.3", "1.112.3")])
+async def test_v1_the_version_is_read_from_the_body_without_a_leading_v(raw, expected):
+    report = await run(Gateway(readiness=ready(version=raw)))
+
+    assert report.version == expected
+
+
+@pytest.mark.parametrize("database", ["stalled", "Stalled", "disconnected"])
+async def test_v2_stalled_database_is_refused_like_disconnected(database):
+    gateway = Gateway(readiness=ready({"status": "healthy", "db": database}))
+
+    # the message names the state the Gateway reported
+    with pytest.raises(
+        ConfigurationError, match=rf"database is not connected \(it reports {database}\)"
+    ):
         await run(gateway)
     assert len(gateway.requests) == 1
 
@@ -221,7 +257,7 @@ async def test_readiness_body_must_say_healthy_and_exactly_connected(body):
 
 
 async def test_non_json_readiness_and_wrong_status_are_refusals():
-    html = httpx.Response(200, content=b"<html>", headers={"x-litellm-version": "1"})
+    html = httpx.Response(200, content=b"<html>")
     with pytest.raises(ConfigurationError, match="not JSON"):
         await run(Gateway(readiness=html))
     with pytest.raises(ConfigurationError, match="HTTP 404"):

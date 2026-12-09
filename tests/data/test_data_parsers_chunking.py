@@ -8,12 +8,10 @@ from pypdf import PdfWriter
 from rag_harness_service.core.exceptions import (
     ConfigurationError,
     IngestionError,
-    ParserUnavailableError,
     UnsupportedMediaTypeError,
 )
 from rag_harness_service.pipelines.ingestion.chunking import chunk_text
-from rag_harness_service.pipelines.ingestion.parsers import ReductoParser, parse_bytes
-from tests.fakes import make_settings
+from rag_harness_service.pipelines.ingestion.parsers import parse_bytes
 
 
 def blank_pdf(pages: int = 2) -> bytes:
@@ -92,25 +90,6 @@ def test_path_components_are_stripped_from_source_name():
     parsed = parse_bytes(b"x", filename="../../etc/dir\\evil.txt", content_type=None)
 
     assert parsed.source_name == "evil.txt"
-
-
-def test_reducto_is_blocked_on_govcloud():
-    settings = make_settings(aws_partition="aws-us-gov")
-
-    with pytest.raises(ParserUnavailableError):
-        ReductoParser(settings).parse(b"x", filename="a.pdf")
-
-
-def test_reducto_unconfigured_is_a_configuration_error():
-    with pytest.raises(ConfigurationError):
-        ReductoParser(make_settings()).parse(b"x", filename="a.pdf")
-
-
-def test_reducto_configured_is_still_a_stub():
-    settings = make_settings(enable_reducto=True, reducto_api_key="k")
-
-    with pytest.raises(ParserUnavailableError, match="not implemented"):
-        ReductoParser(settings).parse(b"x", filename="a.pdf")
 
 
 def test_chunks_respect_size_and_cover_the_text():

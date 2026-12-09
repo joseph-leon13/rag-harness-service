@@ -31,7 +31,8 @@ def test_openapi_method_still_works_when_docs_are_disabled() -> None:
     app = create_app(
         make_settings(
             environment="production", jwt_secret=PRODUCTION_SECRET, allow_ephemeral_storage=True
-        )
+        ),
+        model_provider=FakeModelProvider(),
     )
     assert any(path.startswith("/api/v1") for path in app.openapi()["paths"])
 

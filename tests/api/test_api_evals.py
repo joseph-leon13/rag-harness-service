@@ -18,7 +18,6 @@ from tests.fakes import FakeModelProvider, ScriptedChatModel, auth_header
 RUN = "/api/v1/evals/run"
 ADMIN = auth_header(roles=["admin"])
 EVAL_THREAD_RE = re.compile(r"^eval-[0-9a-f]{32}$")
-JUDGE_ALIASES = ("fast", "smart", "judge", "judge2")
 
 
 def sample(question: str = HIGH_CONFIDENCE_QUESTION, **extra) -> dict:
@@ -116,7 +115,7 @@ async def test_full_run_reports_metrics_and_means(rig: ApiRig) -> None:
 
 async def test_judge_uses_the_configured_alias(make_rig: RigFactory) -> None:
     judge = ScriptedChatModel(responder=lambda messages: '{"score": 4}')
-    models = FakeModelProvider(chat={"judge": judge}, chat_aliases=JUDGE_ALIASES)
+    models = FakeModelProvider(chat={"judge": judge})
     rig = await make_rig(models=models, eval_judge_alias="judge")
     await rig.seed(HIGH_CONFIDENCE_DOC)
 
@@ -136,9 +135,7 @@ async def test_judge_uses_the_configured_alias(make_rig: RigFactory) -> None:
 async def test_request_judge_alias_overrides_the_configured_one(make_rig: RigFactory) -> None:
     configured = ScriptedChatModel(responder=lambda messages: '{"score": 1}')
     chosen = ScriptedChatModel(responder=lambda messages: '{"score": 5}')
-    models = FakeModelProvider(
-        chat={"judge": configured, "judge2": chosen}, chat_aliases=JUDGE_ALIASES
-    )
+    models = FakeModelProvider(chat={"judge": configured, "judge2": chosen})
     rig = await make_rig(models=models, eval_judge_alias="judge", chat_aliases_allowed=("judge2",))
     await rig.seed(HIGH_CONFIDENCE_DOC)
     response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias="judge2")
@@ -158,7 +155,7 @@ async def test_unknown_judge_alias_is_422_before_any_sample_runs(rig: ApiRig) ->
 async def test_a_judge_alias_the_provider_serves_but_the_service_does_not_allow_is_422(
     make_rig: RigFactory,
 ) -> None:
-    models = FakeModelProvider(chat_aliases=JUDGE_ALIASES)
+    models = FakeModelProvider()
     rig = await make_rig(models=models, eval_judge_alias="judge")
     await rig.seed(HIGH_CONFIDENCE_DOC)
     response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias="judge2")
@@ -173,7 +170,7 @@ async def test_a_judge_alias_the_provider_serves_but_the_service_does_not_allow_
 async def test_the_judge_alias_allowlist_is_an_exact_match(
     make_rig: RigFactory, alias: str
 ) -> None:
-    models = FakeModelProvider(chat_aliases=("fast", "smart", "judge", alias))
+    models = FakeModelProvider()
     rig = await make_rig(models=models, eval_judge_alias="judge")
 
     response = await run(rig, samples=[sample()], use_llm_judge=True, judge_alias=alias)
@@ -205,7 +202,7 @@ async def test_judge_with_the_llm_judge_flag_off_is_422(make_rig: RigFactory) ->
 
 async def test_unparseable_judge_output_is_recorded_not_fatal(make_rig: RigFactory) -> None:
     judge = ScriptedChatModel(responder=lambda messages: "I think it is a four out of five")
-    models = FakeModelProvider(chat={"judge": judge}, chat_aliases=JUDGE_ALIASES)
+    models = FakeModelProvider(chat={"judge": judge})
     rig = await make_rig(models=models, eval_judge_alias="judge")
     doc_id = await rig.seed(HIGH_CONFIDENCE_DOC)
     response = await run(rig, samples=[sample(relevant_doc_ids=[doc_id])], use_llm_judge=True)
@@ -221,7 +218,7 @@ async def test_judge_call_failure_is_recorded_without_provider_detail(
     make_rig: RigFactory,
 ) -> None:
     judge = ScriptedChatModel(fail_with=RuntimeError("judge provider secret"))
-    models = FakeModelProvider(chat={"judge": judge}, chat_aliases=JUDGE_ALIASES)
+    models = FakeModelProvider(chat={"judge": judge})
     rig = await make_rig(models=models, eval_judge_alias="judge")
     await rig.seed(HIGH_CONFIDENCE_DOC)
     response = await run(rig, samples=[sample()], use_llm_judge=True)

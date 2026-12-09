@@ -159,6 +159,10 @@ services:
   gateway-bootstrap:
     # One-shot: registers the scoped virtual keys of docker/litellm/keys.yaml. One of the TWO
     # services holding the master key (the other is `gateway`).
+    # It runs from the APP image: its code (src/rag_harness_service/gateway/bootstrap.py) is baked
+    # in at build time, so after any change under src/ rebuild before running it
+    # (`docker compose build app` rebuilds the image all three of migrate, gateway-bootstrap and
+    # app share), or it runs the previous version of itself.
     build: {context: ., target: runtime}
     image: rag-harness-service:dev
     profiles: [dev, gateway]
@@ -188,6 +192,10 @@ services:
       STORAGE_BACKEND: postgres
       CHECKPOINTER: postgres
       DATABASE_URL: postgresql://rag_app@db:5432/rag
+      # The Gateway by SERVICE NAME on the gatewayfront network and its CONTAINER port (not the
+      # published 127.0.0.1:54000, which is a host mapping the app cannot and must not use). The
+      # key arrives as the gateway_api_key secret; the app starts only after `verify` accepts both.
+      GATEWAY_BASE_URL: http://gateway:4000/v1
     secrets:
       - {source: rag_app_password, target: database_password}
       - {source: jwt_secret, target: jwt_secret}

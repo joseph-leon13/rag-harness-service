@@ -16,6 +16,7 @@ wheels/
 
 # Tooling state
 .kt/
+.plans/
 .claude/
 .pytest_cache/
 .ruff_cache/

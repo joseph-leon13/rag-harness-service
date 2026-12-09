@@ -1,10 +1,11 @@
 """Root test fixtures: hermetic environment and default settings."""
 
+import os
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
-from rag_harness_service.core.config import Settings
+from rag_harness_service.core.config import REMOVED_SETTINGS, Settings
 from rag_harness_service.repositories.postgres.database import PostgresDatabase
 from tests.fakes import make_settings
 from tests.pgtest import (
@@ -16,23 +17,26 @@ from tests.pgtest import (
     truncate_all,
 )
 
-AWS_ENV_VARS = (
-    "AWS_PROFILE",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_REGION",
-    "AWS_DEFAULT_REGION",
-)
+# Ambient variables the model SDKs, LangChain/LangSmith and HTTP stacks read. The seam must not
+# depend on any of them (tests/data/test_data_gateway_hostile_env.py sets them on purpose), and a
+# developer's shell must not leak into a test.
+AMBIENT_ENV_PREFIXES = ("OPENAI_", "LANGSMITH_", "LANGCHAIN_")
+AMBIENT_ENV_NAMES = ("LC_OUTPUT_VERSION",)
+AMBIENT_ENV_SUFFIXES = ("_PROXY",)
 
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in Settings.model_fields:
+    for name in (*Settings.model_fields, *REMOVED_SETTINGS):
         monkeypatch.delenv(name.upper(), raising=False)
-    for name in AWS_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    for name in list(os.environ):
+        upper = name.upper()
+        if (
+            upper.startswith(AMBIENT_ENV_PREFIXES)
+            or upper in AMBIENT_ENV_NAMES
+            or upper.endswith(AMBIENT_ENV_SUFFIXES)
+        ):
+            monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@ Graph configs come only from `thread_config()`; this module never spells out the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 import weakref
@@ -35,7 +36,7 @@ from rag_harness_service.core.exceptions import (
     UnknownModelAliasError,
 )
 from rag_harness_service.core.flags import FlagName
-from rag_harness_service.core.observability import log_span, new_trace_id
+from rag_harness_service.core.observability import log_span, new_trace_id, trace_scope
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.harness.context import (
@@ -85,6 +86,7 @@ logger = logging.getLogger(__name__)
 MAX_LISTED_CHECKPOINTS: Final = 100
 STREAM_MODES: Final = ["updates", "messages"]
 INTERRUPT_KEY: Final = "__interrupt__"
+MAX_MODEL_ID_LENGTH: Final = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,13 +101,21 @@ def unique_in_order(items: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
+def clean_model_id(raw: str) -> str | None:
+    """The Gateway's model name as stored on a trace: printable characters only (no control
+    character, NUL or lone surrogate, which Postgres or a log line could not take) and at most
+    MAX_MODEL_ID_LENGTH long. None when nothing is left."""
+    text = "".join(char for char in raw if char.isprintable()).strip()
+    return text[:MAX_MODEL_ID_LENGTH] or None
+
+
 def answer_model_name(messages: Sequence[Any]) -> str | None:
     """The model the Gateway reports for the answer (the last AI message's
-    `response_metadata["model_name"]`), or None when it reports nothing."""
+    `response_metadata["model_name"]`), or None when it reports nothing usable."""
     for message in reversed(messages):
         if isinstance(message, AIMessage):
             name = message.response_metadata.get("model_name")
-            return name if isinstance(name, str) and name else None
+            return clean_model_id(name) if isinstance(name, str) else None
     return None
 
 
@@ -150,17 +160,24 @@ class RagService:
         identity: Identity,
         *,
         thread_id: str,
+        trace_id: str,
         origin: Literal["api", "eval"] = "api",
         force_hitl_disabled: bool = False,
     ) -> dict[str, Any]:
+        # `trace_id` is the id the turn's TraceRecord will carry; every model call inside the
+        # scope sends it to the Gateway as x-litellm-trace-id. The scope is bound here, in a plain
+        # coroutine that owns the whole graph call.
         # Span attributes are ids and enums only: never question, answer or retrieved text.
-        with log_span(
-            "rag.turn",
-            tenant_id=identity.tenant_id,
-            thread_id=thread_id,
-            origin=origin,
-            outcome="error",
-        ) as span:
+        with (
+            trace_scope(trace_id),
+            log_span(
+                "rag.turn",
+                tenant_id=identity.tenant_id,
+                thread_id=thread_id,
+                origin=origin,
+                outcome="error",
+            ) as span,
+        ):
             context = await self._context(identity, force_hitl_disabled)
             values = await self._graph.ainvoke(graph_input, config, context=context)
             span["outcome"] = "interrupted" if values.get(INTERRUPT_KEY) else "completed"
@@ -173,23 +190,65 @@ class RagService:
         identity: Identity,
         *,
         thread_id: str,
+        trace_id: str,
         origin: Literal["api", "eval"] = "api",
         force_hitl_disabled: bool = False,
     ) -> AsyncIterator[tuple[str, Any]]:
-        with log_span(
-            "rag.turn",
-            tenant_id=identity.tenant_id,
-            thread_id=thread_id,
-            origin=origin,
-            outcome="error",
-            streaming=True,
-        ) as span:
-            context = await self._context(identity, force_hitl_disabled)
-            async for item in self._graph.astream(
-                graph_input, config, context=context, stream_mode=STREAM_MODES
-            ):
-                yield item
-            span["outcome"] = "completed"
+        """Streams the graph. The trace scope is bound by a task that owns the WHOLE iteration:
+        a ContextVar token can only be reset in the Context that set it, and an async generator
+        may be finalized from another one, so the scope never straddles a `yield`. A bounded queue
+        keeps the backpressure of a plain `async for`."""
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
+
+        async def produce() -> None:
+            try:
+                with (
+                    trace_scope(trace_id),
+                    log_span(
+                        "rag.turn",
+                        tenant_id=identity.tenant_id,
+                        thread_id=thread_id,
+                        origin=origin,
+                        outcome="error",
+                        streaming=True,
+                    ) as span,
+                ):
+                    context = await self._context(identity, force_hitl_disabled)
+                    async for item in self._graph.astream(
+                        graph_input, config, context=context, stream_mode=STREAM_MODES
+                    ):
+                        await queue.put(("item", item))
+                    span["outcome"] = "completed"
+                await queue.put(("done", None))
+            except Exception as exc:
+                await queue.put(("error", exc))
+
+        producer = asyncio.create_task(produce(), name=f"rag-stream-{trace_id}")
+        try:
+            while True:
+                if queue.empty() and producer.done():
+                    # The producer died without a final marker (cancelled, killed): never wait
+                    # for an item that cannot come.
+                    raise ServiceError("the stream ended unexpectedly")
+                getter = asyncio.ensure_future(queue.get())
+                try:
+                    await asyncio.wait({getter, producer}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if not getter.done():
+                        getter.cancel()
+                if not getter.done() or getter.cancelled():
+                    continue
+                kind, payload = getter.result()
+                if kind == "item":
+                    yield payload
+                elif kind == "error":
+                    raise payload
+                else:
+                    return
+        finally:
+            producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await producer
 
     def _lock_for(self, identity: Identity, thread_id: str) -> asyncio.Lock:
         key = internal_thread_id(identity, thread_id)
@@ -302,6 +361,16 @@ class RagService:
             raise UnknownModelAliasError("unknown chat alias", details={"alias": resolved})
         return resolved
 
+    def _validate_checkpoint_alias(self, values: dict[str, Any] | None) -> None:
+        """A resumed or replayed turn takes its model alias from checkpoint state, which was valid
+        when it was written but may not be now (settings change): check it again."""
+        alias = (values or {}).get("model_alias")
+        if not isinstance(alias, str) or alias not in self._deps.settings.allowed_chat_aliases:
+            raise UnknownModelAliasError(
+                "the thread's model alias is no longer allowed",
+                details={"alias": alias if isinstance(alias, str) else None},
+            )
+
     def _prepare_turn(
         self,
         identity: Identity,
@@ -368,6 +437,7 @@ class RagService:
                 turn.config,
                 identity,
                 thread_id=turn.thread_id,
+                trace_id=turn.graph_input["turn_id"],
                 origin=origin,
                 force_hitl_disabled=force_hitl_disabled,
             )
@@ -390,7 +460,11 @@ class RagService:
                 await self._assert_not_awaiting(turn.config)
                 interrupts: list[Any] = []
                 async for mode, chunk in self._astream(
-                    turn.graph_input, turn.config, identity, thread_id=turn.thread_id
+                    turn.graph_input,
+                    turn.config,
+                    identity,
+                    thread_id=turn.thread_id,
+                    trace_id=turn.graph_input["turn_id"],
                 ):
                     if mode == "messages":
                         message, metadata = chunk
@@ -428,12 +502,14 @@ class RagService:
                 raise ThreadNotFoundError("thread not found")
             if snapshot.next != (APPROVAL_NODE,):
                 raise ThreadNotAwaitingApprovalError("thread is not awaiting approval")
+            self._validate_checkpoint_alias(snapshot.values)
             edited = redact_pii(decision.edited_question).text if decision.edited_question else None
             values = await self._run(
                 Command(resume={"approved": decision.approved, "edited_question": edited}),
                 config,
                 identity,
                 thread_id=thread_id,
+                trace_id=snapshot.values.get("turn_id") or new_trace_id(),
             )
             return await self._complete_turn(
                 identity, thread_id, values, values.get(INTERRUPT_KEY), "api"
@@ -458,7 +534,11 @@ class RagService:
             if request.question is None:  # replay: nodes after the checkpoint re-execute
                 if not checkpoint.next:
                     raise ConflictError("checkpoint is terminal; nothing to replay")
+                self._validate_checkpoint_alias(checkpoint.values)
                 run_config = checkpoint_config
+                # A replay yields a NEW answer under its own id (see below): the Gateway calls
+                # carry that id too, so the trace joins to them.
+                trace_id = new_trace_id()
             else:  # fork: new turn on the history as of the checkpoint, continuing at retrieve
                 turn_input = self._turn_input(
                     question=request.question, alias=alias, skill=None, origin="api"
@@ -469,12 +549,15 @@ class RagService:
                 run_config = thread_config(
                     identity, thread_id, checkpoint_id=checkpoint_id_of(forked)
                 )
-            values = await self._run(None, run_config, identity, thread_id=thread_id)
+                trace_id = turn_input["turn_id"]
+            values = await self._run(
+                None, run_config, identity, thread_id=thread_id, trace_id=trace_id
+            )
             if request.question is None:
                 # A replay yields a NEW answer under the checkpointed turn id. Traces are
                 # first-write-wins by trace_id, so give the replay its own id: feedback must
                 # join to the answer the user actually saw.
-                values = {**values, "turn_id": new_trace_id()}
+                values = {**values, "turn_id": trace_id}
             return await self._complete_turn(
                 identity, thread_id, values, values.get(INTERRUPT_KEY), "api"
             )
@@ -505,9 +588,10 @@ class RagService:
         self, identity: Identity, question: str, *, top_k: int | None = None
     ) -> list[RetrievedChunk]:
         redacted = redact_pii(question).text
-        return await retrieve_chunks(
-            self._deps,
-            identity,
-            redacted,
-            top_k=top_k or self._deps.settings.retrieval_top_k,
-        )
+        with trace_scope(new_trace_id()):
+            return await retrieve_chunks(
+                self._deps,
+                identity,
+                redacted,
+                top_k=top_k or self._deps.settings.retrieval_top_k,
+            )

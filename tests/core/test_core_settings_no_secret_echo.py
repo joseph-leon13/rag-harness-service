@@ -15,6 +15,7 @@ VALID_JWT = "a-valid-looking-jwt-secret-with-more-than-thirty-two-characters"
 SHORT_JWT = "short-but-real-jwt-secret"  # under 32 characters: refused outside development
 URL_PASSWORD = "hunter2"
 OTHER_PASSWORD = "another-db-password"
+GATEWAY_KEY_BAD = "sk-gateway-secret\nwith-a-newline"
 
 CASES = {
     "password in the url userinfo": (
@@ -33,6 +34,21 @@ CASES = {
         [URL_PASSWORD, OTHER_PASSWORD],
     ),
     "jwt secret too short": ({"JWT_SECRET": SHORT_JWT}, [SHORT_JWT]),
+    "gateway key with a newline": (
+        {"GATEWAY_BASE_URL": "http://gateway:4000/v1", "GATEWAY_API_KEY": GATEWAY_KEY_BAD},
+        [GATEWAY_KEY_BAD, "sk-gateway-secret"],
+    ),
+    "gateway url with userinfo": (
+        {
+            "GATEWAY_BASE_URL": f"http://svc:{URL_PASSWORD}@gateway:4000/v1",
+            "GATEWAY_API_KEY": "sk-gateway-secret-0123456789",
+        },
+        [URL_PASSWORD, "sk-gateway-secret-0123456789"],
+    ),
+    "gateway url without a key": (
+        {"GATEWAY_BASE_URL": f"http://svc:{URL_PASSWORD}@gateway:4000/v1"},
+        [URL_PASSWORD],
+    ),
 }
 
 

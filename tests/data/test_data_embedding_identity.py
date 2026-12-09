@@ -160,9 +160,7 @@ async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(la
         "embedding_query_prefix": "query: ",
         "embedding_dimensions": 256,
     }
-    provider = FakeModelProvider(
-        embeddings=HashingEmbeddings(256), embedding_aliases=("embed", "embed2")
-    )
+    provider = FakeModelProvider(embeddings=HashingEmbeddings(256))
     vectors = InMemoryVectorRepository()
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     identity = Identity("tenant-a", "alice", Classification.INTERNAL)

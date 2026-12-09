@@ -69,7 +69,7 @@ ALIAS_LOOKALIKES = [" smart", "smart ", "SMART", "Smart", "sm", "smart\u200b", "
 @pytest.mark.parametrize("alias", ALIAS_LOOKALIKES)
 async def test_the_alias_allowlist_is_an_exact_match(make_rig: RigFactory, alias: str) -> None:
     # the provider serves every look-alike, so only the allowlist can refuse it
-    models = FakeModelProvider(chat_aliases=("fast", "smart", alias))
+    models = FakeModelProvider()
     rig = await make_rig(models=models)
 
     error = assert_envelope(

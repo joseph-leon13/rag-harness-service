@@ -143,7 +143,7 @@ async def test_model_failure_becomes_upstream_error_and_leaves_no_pair(stack_fac
             config,
             context=make_context(identity, stack.settings),
         )
-    assert raised.value.details == {"alias": "smart"}
+    assert raised.value.details == {"alias": "smart", "kind": "unknown"}
     assert "provider exploded" not in raised.value.message  # no provider detail leaks
     snapshot = await stack.graph.aget_state(config)
     assert not snapshot.values.get("messages")  # only complete pairs are ever stored

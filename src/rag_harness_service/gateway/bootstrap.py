@@ -184,7 +184,7 @@ def check_gateway_url(url: str) -> str:
         or parts.path not in ("", "/")
     ):
         raise BootstrapError("GATEWAY_BOOTSTRAP_URL must be a bare origin")
-    if parts.scheme == "http" and not _plain_http_host_is_safe(host):
+    if parts.scheme == "http" and not plain_http_host_is_safe(host):
         raise BootstrapError(
             "GATEWAY_BOOTSTRAP_URL: plain http is allowed only for a loopback address or a "
             "single-label host name"
@@ -192,7 +192,7 @@ def check_gateway_url(url: str) -> str:
     return url.rstrip("/")
 
 
-def _plain_http_host_is_safe(host: str) -> bool:
+def plain_http_host_is_safe(host: str) -> bool:
     """Plain http only for a canonical loopback IP literal or a single-label NAME.
 
     Integer, hex, octal and short forms (`2130706433`, `0x7f000001`, `0177000001`, `127.1`) mean

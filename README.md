@@ -1,8 +1,9 @@
 # rag-harness-service
 
 A multi-tenant retrieval-augmented question-answering service: FastAPI in front, a LangGraph
-harness behind it, and an alias-based model gateway that runs on commercial AWS Bedrock and on
-AWS GovCloud Bedrock (FIPS endpoints). Storage sits behind repository interfaces: the default is
+harness behind it, and a single model path: every chat and embedding call goes through a LiteLLM
+Gateway by alias (the Gateway holds the model ids and the provider credentials; the service holds
+a scoped key). Storage sits behind repository interfaces: the default is
 in-memory (tests and quick local runs); `STORAGE_BACKEND=postgres` selects durable Postgres +
 pgvector repositories, and `CHECKPOINTER=postgres` (a separate setting, default `memory`) selects
 the LangGraph Postgres checkpointer. Set both for durability (see "Run with Docker").
@@ -125,7 +126,7 @@ uv run ruff format
 uv run ruff check
 ```
 
-All tests use fake chat models and deterministic hashing embeddings: no network, no AWS.
+All tests use fake chat models and deterministic hashing embeddings: no network, no model provider.
 
 ## Run with Docker
 
@@ -259,7 +260,7 @@ failures are a `500` with no stack trace.
 
 | Route | Purpose |
 |---|---|
-| `GET /health` | Liveness, environment, partition. No auth (so it discloses both). |
+| `GET /health` | Liveness and environment. No auth (so it discloses the environment). |
 | `GET /ready` | Readiness: pings the database pool(s). No auth. `200`, or a bare `503` with no detail. |
 | `POST /rag/query` | Answer a question. Returns `status` (`answered`, `awaiting_approval`, `declined`). |
 | `POST /rag/query/stream` | Same, as server-sent events: `token`* then one `interrupt`, `final` or `error`. |
@@ -301,14 +302,9 @@ at least 32 characters.
 | `JWT_AUDIENCE` / `JWT_ISSUER` | none | Checked when set. |
 | `JWT_LEEWAY_SECONDS` | `30` | Clock-skew allowance (0-300). |
 | `ADMIN_ROLE` | `admin` | Role name required for admin endpoints. |
-| `AWS_PARTITION` | `aws` | `aws` or `aws-us-gov`. GovCloud forces FIPS and a `us-gov-*` region. |
-| `AWS_REGION` | by partition | `us-east-1` or `us-gov-west-1` when unset. |
-| `GATEWAY_BACKEND` | `bedrock_direct` | `bedrock_direct` or `litellm`. |
-| `BEDROCK_ENDPOINT_URL` | none | Explicit endpoint override. In GovCloud supply a FIPS URL. |
-| `BEDROCK_USE_FIPS` | by partition | Unset means true in `aws-us-gov`. `false` is refused there. |
-| `LITELLM_BASE_URL` / `LITELLM_API_KEY` | none | Required base URL when `GATEWAY_BACKEND=litellm`. |
-| `MODEL_CATALOG_PATH` | none | YAML catalog overriding the built-in alias to model-id table. |
-| `MODEL_CATALOG_OVERRIDES` | `{}` | JSON, alias to model id, for the active partition. |
+| `GATEWAY_BASE_URL` | none | OpenAI-compatible base of the Gateway, e.g. `http://gateway:4000/v1` (set with `GATEWAY_API_KEY`; plain http only for loopback or a single-label host name). Required to start the service. |
+| `GATEWAY_API_KEY` | none | Scoped virtual key (env or the `gateway_api_key` secret file). |
+| removed names | refused | `AWS_PARTITION`, `GATEWAY_BACKEND`, `BEDROCK_*`, `LITELLM_*`, `MODEL_CATALOG_*` and `ENABLE_REDUCTO`/`REDUCTO_API_KEY` stop startup when set and non-empty. |
 | `CHAT_ALIAS_FAST` | `fast` | Alias for compaction. |
 | `CHAT_ALIAS_SYNTHESIS` | `smart` | Default alias for answers. |
 | `EMBEDDING_ALIAS` | `embed` | Alias for embeddings. |
@@ -322,7 +318,6 @@ at least 32 characters.
 | `MAX_UPLOAD_BYTES` | `20971520` | Larger uploads are `413`. |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` | Chunking, in characters. |
 | `EMBED_BATCH_SIZE` / `EMBED_CONCURRENCY` | `32` / `4` | Embedding batches and parallelism. |
-| `ENABLE_REDUCTO` / `REDUCTO_API_KEY` | `false` / none | Reducto is a stub; blocked on GovCloud. |
 | `EVAL_MAX_SAMPLES` | `50` | Cap per `/evals/run` request. |
 | `BREAKER_FAILURE_THRESHOLD` / `BREAKER_RESET_SECONDS` | `5` / `30` | Circuit breaker per model alias. |
 | `STORAGE_BACKEND` / `CHECKPOINTER` | `memory` / `memory` | `memory` or `postgres`. Production refuses memory unless `ALLOW_EPHEMERAL_STORAGE=true`. |
@@ -375,9 +370,8 @@ changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag tu
   single compare-and-set, so it can be resolved once); the approval and the eval example are one
   transaction.
 - Eval runs force HITL off and use a fresh `eval-<uuid>` thread per sample.
-- GovCloud FIPS comes from botocore endpoint resolution (`use_fips_endpoint`), not a
-  hard-coded URL. If botocore's ruleset has no FIPS endpoint for a region, the offline client
-  test fails loudly; that is intended.
+- The model path is one seam (`gateway/client.py`) against one Gateway URL with one scoped key;
+  the environment cannot redirect it (a hostile-environment test pins that).
 - The Postgres checkpointer uses a strict msgpack serializer, and the image also sets
   `LANGGRAPH_STRICT_MSGPACK=true`. Graph state is kept to safe types so strict mode is safe.
 
@@ -403,10 +397,10 @@ Persistence and platform:
 - Feature flags are durable and shared across replicas but remain global, not per tenant, and
   there is no separate platform-admin role.
 - The eval dataset is written (with a human review step) but no eval run reads it yet.
-- The Reducto parser is a stub. Episodic memory is recorded but not injected into prompts. The
+- Episodic memory is recorded but not injected into prompts. The
   tools registry (per-tool required clearance) exists but is not wired into the graph.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
-- FIPS through the LiteLLM proxy is the proxy's own configuration; this service cannot enforce it.
+- This service makes no FIPS or GovCloud claim; the Gateway's own configuration decides.
 
 Authorization gaps (known, not fixed):
 
@@ -424,7 +418,7 @@ Authorization gaps (known, not fixed):
   that passes the Luhn check, taking the union of overlapping candidates, so it can over-redact
   long lists of short numbers by chance and it cannot catch obfuscated or spelled-out numbers.
   It is not a substitute for not sending card data to the service.
-- `GET /health` discloses environment and partition without a token. The default `ENVIRONMENT`
+- `GET /health` discloses the environment without a token. The default `ENVIRONMENT`
   is `development`; set it explicitly in every deployment.
 - Eval-candidate review checks only the classification of the retrieved chunks of the trace's own
   turn (`trace.max_classification`). An answer that drew on an earlier, higher-classified turn of
@@ -469,12 +463,9 @@ Model gateway and configuration:
 - Changing the embedding alias leaves old vectors from another model or dimension; search only
   compares same-model, same-dimension vectors, so queries answer "insufficient context" (now
   flagged with the `retrieval_stale_embeddings` execution mode) until documents are re-ingested.
-- Model catalog, YAML and env overrides accept any model id string with no partition check.
-  `BEDROCK_ENDPOINT_URL` has no https/FIPS validation, and `GATEWAY_BACKEND=litellm` is allowed
-  on `aws-us-gov`.
-- The Bedrock model ids in the catalog are **unverified**. Run `aws bedrock
-  list-foundation-models` and `aws bedrock list-inference-profiles` in both partitions and
-  correct them with `MODEL_CATALOG_PATH` or `MODEL_CATALOG_OVERRIDES`.
+- Model ids live only in the Gateway config (`docker/litellm/config.yaml`); the service sends
+  aliases. The ids in that config are **unverified** until someone runs the stack against the real
+  servers.
 
 Ingestion and operations:
 

@@ -22,6 +22,11 @@ from rag_harness_service.core.exceptions import UpstreamModelError
 from rag_harness_service.gateway.errors import KIND_MALFORMED
 from rag_harness_service.gateway.types import ModelProvider
 
+# What the SDK raises when a 200 body is not an embedding list: `data` missing (KeyError, or a None
+# that is then iterated: TypeError), a body that is not a JSON object (AttributeError), too few
+# entries (IndexError). Transport and status failures are other classes and pass through untouched.
+_SHAPE_ERRORS: tuple[type[Exception], ...] = (KeyError, TypeError, AttributeError, IndexError)
+
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingSpec:
@@ -105,30 +110,34 @@ class SpecEmbeddings(Embeddings):
         return self._spec.query_prefix + text
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        prefixed = self._documents(texts)  # outside the try: a caller bug is not "malformed"
         try:
-            raw = self._inner.embed_documents(self._documents(texts))
-        except KeyError as exc:  # the SDK reads response["data"] unguarded
+            raw = self._inner.embed_documents(prefixed)
+        except _SHAPE_ERRORS as exc:  # the SDK reads the response body unguarded
             raise _malformed("the response has no data", self._spec) from exc
         return _validated(self._spec, raw, len(texts))
 
     def embed_query(self, text: str) -> list[float]:
+        prefixed = self._query(text)  # outside the try: a caller bug is not "malformed"
         try:
-            raw = self._inner.embed_query(self._query(text))
-        except KeyError as exc:
+            raw = self._inner.embed_query(prefixed)
+        except _SHAPE_ERRORS as exc:
             raise _malformed("the response has no data", self._spec) from exc
         return _validated(self._spec, [raw], 1)[0]
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        prefixed = self._documents(texts)  # outside the try: a caller bug is not "malformed"
         try:
-            raw = await self._inner.aembed_documents(self._documents(texts))
-        except KeyError as exc:
+            raw = await self._inner.aembed_documents(prefixed)
+        except _SHAPE_ERRORS as exc:
             raise _malformed("the response has no data", self._spec) from exc
         return _validated(self._spec, raw, len(texts))
 
     async def aembed_query(self, text: str) -> list[float]:
+        prefixed = self._query(text)  # outside the try: a caller bug is not "malformed"
         try:
-            raw = await self._inner.aembed_query(self._query(text))
-        except KeyError as exc:
+            raw = await self._inner.aembed_query(prefixed)
+        except _SHAPE_ERRORS as exc:
             raise _malformed("the response has no data", self._spec) from exc
         return _validated(self._spec, [raw], 1)[0]
 
