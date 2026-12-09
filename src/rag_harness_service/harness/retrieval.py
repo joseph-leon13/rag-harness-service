@@ -18,7 +18,8 @@ from rag_harness_service.models.domain import RetrievedChunk
 class RetrievalResult:
     chunks: list[RetrievedChunk]
     # Chunks in READABLE documents embedded with another model or dimension (invisible to
-    # search). Only counted when the search came back empty; otherwise 0.
+    # search). Always counted, over exactly the documents the search may read, so a partly stale
+    # tenant is flagged even when other hits came back, and nothing hidden is revealed.
     stale_embedding_chunks: int = 0
 
 
@@ -50,14 +51,13 @@ async def retrieve_with_diagnostics(
         chunk = hit.to_retrieved()
         chunk["text"] = redact_pii(chunk["text"]).text
         chunks.append(chunk)
-    stale = 0
-    if not chunks:
-        stale = await deps.vectors.count_stale_embeddings(
-            identity.tenant_id,
-            embedding_model=embedding_model,
-            embedding_dim=len(query_vector),
-            allowed_classifications=allowed,
-        )
+    # Never conditional on the hits: the call, and its cost, must not depend on what exists.
+    stale = await deps.vectors.count_stale_embeddings(
+        identity.tenant_id,
+        embedding_model=embedding_model,
+        embedding_dim=len(query_vector),
+        allowed_classifications=allowed,
+    )
     return RetrievalResult(chunks=chunks, stale_embedding_chunks=stale)
 
 

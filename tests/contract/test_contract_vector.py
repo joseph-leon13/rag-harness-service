@@ -670,3 +670,54 @@ async def test_eight_way_declassify_race_never_lowers_the_classification(repos):
     assert await repo.get_document_classification("t1", "d") is Classification.RESTRICTED
     assert await repo.count("t1") == 1
     assert len(await search(repo, allowed=LOW)) == 0
+
+
+# --- the stale flag follows read visibility, on both backends --------------------------------
+
+
+async def test_retrieval_flags_partial_staleness_over_readable_documents_only(repos):
+    """retrieve_with_diagnostics over the real repository (RLS-bound on Postgres): hits and a
+    stale document of the caller's own tenant and clearance flag; hidden or foreign ones do not."""
+    from rag_harness_service.core.resilience import BreakerRegistry
+    from rag_harness_service.core.security.identity import Identity
+    from rag_harness_service.gateway.embeddings import embedding_identity
+    from rag_harness_service.harness.context import HarnessDeps
+    from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
+    from rag_harness_service.harness.skills.loader import FileSkillLoader
+    from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
+
+    settings = make_settings()
+    identity_string = embedding_identity(settings.embedding_spec)
+    embeddings = HashingEmbeddings(4)
+    provider = FakeModelProvider(embeddings=embeddings)
+    deps = HarnessDeps(
+        settings=settings,
+        vectors=repos.vectors,
+        models=provider,
+        breakers=BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0),
+        skills=FileSkillLoader(),
+    )
+    vector = embeddings._vec("alpha")
+    repo = repos.vectors
+    await upsert(repo, "t1", "cur", [chunk("t1", "cur", 0, vector, model=identity_string)])
+    await upsert(repo, "t1", "old", [chunk("t1", "old", 0, vector, model="m0")])
+    secret = [
+        chunk("t1", "sec", i, vector, Classification.RESTRICTED, model="m0") for i in range(5)
+    ]
+    await upsert(repo, "t1", "sec", secret)
+    await upsert(repo, "t2", "theirs", [chunk("t2", "theirs", 0, vector, model="m0")])
+    await upsert(repo, "t3", "oc", [chunk("t3", "oc", 0, vector, model=identity_string)])
+
+    def caller(tenant, clearance):
+        return Identity(tenant_id=tenant, user_id="someone-else", clearance=clearance)
+
+    async def run(tenant, clearance):
+        return await retrieve_with_diagnostics(deps, caller(tenant, clearance), "alpha", top_k=5)
+
+    low = await run("t1", Classification.INTERNAL)
+    high = await run("t1", Classification.RESTRICTED)
+    foreign = await run("t3", Classification.RESTRICTED)
+
+    assert [c["doc_id"] for c in low.chunks] == ["cur"] and low.stale_embedding_chunks == 1
+    assert high.stale_embedding_chunks == 6
+    assert foreign.chunks and foreign.stale_embedding_chunks == 0  # t1 and t2 stale: invisible

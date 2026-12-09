@@ -1,6 +1,7 @@
 """IngestionService: synchronous refusals, job states, off-loop parsing, tenant scoping."""
 
 import asyncio
+import logging
 import threading
 
 import pytest
@@ -257,8 +258,10 @@ async def test_embedding_failure_marks_job_failed_with_generic_error():
 
     assert jobs.history == [JobStatus.RUNNING, JobStatus.FAILED]
     assert failed.status is JobStatus.FAILED
-    assert failed.error == "ingestion failed (RuntimeError)"
-    assert "upstream" not in failed.error
+    # classified like every other model failure: the code and the kind, the exception CLASS only
+    assert (
+        failed.error == "UPSTREAM_MODEL_ERROR: embedding call failed: RuntimeError (kind=unknown)"
+    )
     assert await vectors.count("tenant-a") == 0
 
 
@@ -270,7 +273,10 @@ class LeakyEmbeddings(HashingEmbeddings):
         )
 
 
-async def test_provider_detail_never_reaches_the_job_error():
+async def test_provider_detail_never_reaches_the_job_error(caplog):
+    # the package logger may carry a level set by an earlier test: set it for this one
+    caplog.set_level(logging.DEBUG, logger="rag_harness_service")
+    caplog.set_level(logging.DEBUG)
     service, _, _ = build(embeddings=LeakyEmbeddings())
 
     job = await submit(service)
@@ -280,7 +286,23 @@ async def test_provider_detail_never_reaches_the_job_error():
     assert failed.status is JobStatus.FAILED
     for secret in ("req-9f8e", "arn:aws", "internal.example", "123456789012"):
         assert secret not in failed.error
-    assert failed.error == "ingestion failed (RuntimeError)"
+    assert (
+        failed.error == "UPSTREAM_MODEL_ERROR: embedding call failed: RuntimeError (kind=unknown)"
+    )
+    # nothing at INFO or above carries the provider text, traceback included; the ingest path
+    # logs exactly one ERROR line for a typed failure, its traceback only at DEBUG
+    for record in caplog.records:
+        if record.levelno >= logging.INFO:
+            text = caplog.handler.format(record)
+            for secret in ("req-9f8e", "internal.example", "123456789012"):
+                assert secret not in text, record.name
+    ingest_errors = [
+        r
+        for r in caplog.records
+        if r.name == "rag_harness_service.services.ingestion" and r.levelno >= logging.ERROR
+    ]
+    assert len(ingest_errors) == 1 and ingest_errors[0].exc_info is None
+    assert any(r.levelno == logging.DEBUG and r.exc_info for r in caplog.records)
 
 
 async def test_corrupt_pdf_fails_the_job_with_the_error_recorded():
@@ -612,3 +634,16 @@ async def test_racing_non_owner_replace_is_stopped_by_the_atomic_guard():
     assert failed.error.startswith("DOCUMENT_OWNER_REQUIRED")
     assert (await vectors.get_document("tenant-a", "race")).owner_user_id == "alice"
     assert all("dave body" not in text for text in (await _texts(vectors))[0])
+
+
+def test_the_job_error_names_a_failure_kind_only_from_the_closed_set():
+    from rag_harness_service.core.exceptions import UpstreamModelError
+    from rag_harness_service.services.ingestion import _public_error
+
+    known = UpstreamModelError("embedding call failed: X", details={"kind": "timeout"})
+    odd = UpstreamModelError("embedding call failed: X", details={"kind": "see /etc/passwd"})
+    missing = UpstreamModelError("embedding call failed: X")
+
+    assert _public_error(known) == "UPSTREAM_MODEL_ERROR: embedding call failed: X (kind=timeout)"
+    assert _public_error(odd) == "UPSTREAM_MODEL_ERROR: embedding call failed: X"
+    assert _public_error(missing) == "UPSTREAM_MODEL_ERROR: embedding call failed: X"

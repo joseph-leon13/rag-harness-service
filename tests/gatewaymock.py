@@ -103,6 +103,12 @@ class MockGateway:
         self._scripts: dict[str, list[Reply | BaseException | None]] = {}
         self._embedder = HashingEmbeddings(dimensions)
 
+    def set_dimensions(self, dimensions: int) -> None:
+        """The width of every embedding answered from now on: what swapping the embedding model
+        behind an alias (or moving to another alias) looks like to the service."""
+        self.dimensions = dimensions
+        self._embedder = HashingEmbeddings(dimensions)
+
     # ------------------------------------------------------------------ scripting and inspection
 
     def script(self, path_suffix: str, *outcomes: Reply | BaseException | None) -> None:

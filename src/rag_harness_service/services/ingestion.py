@@ -20,7 +20,7 @@ from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.text import NUL, strip_nul
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
-from rag_harness_service.gateway.errors import describe_upstream_error
+from rag_harness_service.gateway.errors import KINDS, describe_upstream_error, upstream_failure
 from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.models.domain import (
     DOC_ID_RE,
@@ -48,7 +48,9 @@ def content_doc_id(content: bytes) -> str:
 def _public_error(exc: Exception) -> str:
     """Job errors are client-visible: only our typed errors keep their text; others are generic."""
     if isinstance(exc, ServiceError):
-        return strip_nul(f"{exc.code}: {exc}")[:MAX_ERROR_LENGTH]
+        kind = exc.details.get("kind")
+        suffix = f" (kind={kind})" if isinstance(kind, str) and kind in KINDS else ""
+        return strip_nul(f"{exc.code}: {exc}{suffix}")[:MAX_ERROR_LENGTH]
     return f"ingestion failed ({type(exc).__name__})"[:MAX_ERROR_LENGTH]
 
 
@@ -199,11 +201,22 @@ class IngestionService:
             await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
             raise
         except Exception as exc:
-            logger.exception(
-                "ingest job %s failed (upstream kind=%s)",
-                job.job_id,
-                describe_upstream_error(exc)["kind"],
-            )
+            if isinstance(exc, ServiceError):
+                # One line: kind and class only. The chained exception text (it can carry an
+                # upstream response) and the traceback stay at DEBUG.
+                logger.error(
+                    "ingest job %s failed (upstream kind=%s, %s)",
+                    job.job_id,
+                    describe_upstream_error(exc)["kind"],
+                    type(exc).__name__,
+                )
+                logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
+            else:
+                logger.exception(
+                    "ingest job %s failed (upstream kind=%s)",
+                    job.job_id,
+                    describe_upstream_error(exc)["kind"],
+                )
             await self._mark_failed(job, _public_error(exc))
 
     async def _ingest(
@@ -230,13 +243,18 @@ class IngestionService:
             raise IngestionError("document produced no chunks")
         spec = settings.embedding_spec
         alias = spec.alias
-        vectors = await embed_in_batches(
-            build_embedder(self._models, spec),
-            texts,
-            batch_size=settings.embed_batch_size,
-            concurrency=settings.embed_concurrency,
-            breaker=self._breakers.get(f"embed:{alias}"),
-        )
+        try:
+            vectors = await embed_in_batches(
+                build_embedder(self._models, spec),
+                texts,
+                batch_size=settings.embed_batch_size,
+                concurrency=settings.embed_concurrency,
+                breaker=self._breakers.get(f"embed:{alias}"),
+            )
+        except ServiceError:  # includes CircuitOpenError and the malformed-response tollgate
+            raise
+        except Exception as exc:  # the same classification as the query path (its own log line)
+            raise upstream_failure(exc, alias=alias, what="embedding call") from exc
         records = [
             ChunkRecord(
                 tenant_id=job.tenant_id,

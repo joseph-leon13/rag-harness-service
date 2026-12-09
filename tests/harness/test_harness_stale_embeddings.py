@@ -126,18 +126,98 @@ async def test_stale_count_is_chunks_in_readable_documents_only(stack_factory):
     assert result.stale_embedding_chunks == 5
 
 
-async def test_stale_chunks_are_not_counted_when_hits_exist(stack_factory):
+async def test_partial_staleness_is_flagged_even_when_other_hits_come_back(stack_factory):
     stack = stack_factory()
     await stack.seed("current", DOC_TEXT)
-    await seed_old(stack, "old")
+    await seed_old(stack, "old", chunks=2)
 
     result = await retrieve_with_diagnostics(stack.deps, make_identity(), DOC_TEXT, top_k=3)
 
-    assert [chunk["doc_id"] for chunk in result.chunks] == ["current"]
-    assert result.stale_embedding_chunks == 0
+    assert [chunk["doc_id"] for chunk in result.chunks] == ["current"]  # never mixed in
+    assert result.stale_embedding_chunks == 2
     response = await stack.service.query(make_identity(), ask())
-    assert STALE not in response.execution_modes
+    assert STALE in response.execution_modes
     assert "retrieval" in response.execution_modes
+    assert "retrieval_empty" not in response.execution_modes
+    assert response.retrieved_doc_ids == ["current"]
+
+
+async def test_every_retrieval_asks_for_the_stale_count_whatever_the_hits(stack_factory):
+    # no branch on what exists: one count call per retrieval, with hits and without
+    stack = stack_factory()
+    calls: list[str] = []
+    original = stack.vectors.count_stale_embeddings
+
+    async def spy(tenant_id, **kwargs):
+        calls.append(tenant_id)
+        return await original(tenant_id, **kwargs)
+
+    stack.vectors.count_stale_embeddings = spy
+    await retrieve_with_diagnostics(stack.deps, make_identity(), "alpha", top_k=3)  # no hits
+    await stack.seed("current", DOC_TEXT)
+    await retrieve_with_diagnostics(stack.deps, make_identity(), DOC_TEXT, top_k=3)  # hits
+
+    assert calls == ["tenant-a", "tenant-a"]
+
+
+# ---- no leak: the flag follows what the caller may READ, exactly like the search -------------
+
+
+async def stale_count(stack, identity) -> int:
+    result = await retrieve_with_diagnostics(stack.deps, identity, DOC_TEXT, top_k=3)
+    return result.stale_embedding_chunks
+
+
+async def test_another_tenants_stale_documents_set_no_flag_even_with_hits(stack_factory):
+    stack = stack_factory()
+    await stack.seed("b-current", DOC_TEXT, tenant_id="tenant-b")
+    await seed_old(stack, "a-old", tenant_id="tenant-a", chunks=3)
+
+    b_result = await retrieve_with_diagnostics(
+        stack.deps, make_identity(tenant_id="tenant-b"), DOC_TEXT, top_k=3
+    )
+    a_result = await retrieve_with_diagnostics(
+        stack.deps, make_identity(tenant_id="tenant-a"), DOC_TEXT, top_k=3
+    )
+
+    assert b_result.chunks and b_result.stale_embedding_chunks == 0
+    assert a_result.stale_embedding_chunks == 3
+
+
+async def test_a_stale_document_above_the_clearance_sets_no_flag_even_with_hits(stack_factory):
+    stack = stack_factory()
+    await stack.seed("current", DOC_TEXT)
+    await seed_old(stack, "hidden", classification=Classification.RESTRICTED, chunks=4)
+
+    low = make_identity(clearance=Classification.INTERNAL)
+    high = make_identity(clearance=Classification.RESTRICTED)
+
+    assert await stale_count(stack, low) == 0
+    assert STALE not in (await stack.service.query(low, ask())).execution_modes
+    assert await stale_count(stack, high) == 4
+    assert STALE in (await stack.service.query(high, ask("th-high"))).execution_modes
+
+
+async def test_stale_visibility_ignores_ownership_exactly_as_search_does(stack_factory):
+    # Reads are governed by classification alone (services/document_policy): another user's
+    # document of a readable classification is searchable, so its staleness is visible too.
+    stack = stack_factory()
+    await stack.seed("current", DOC_TEXT)
+    await seed_old(stack, "theirs", chunks=2)  # owner_user_id is "user-1"
+    other_user = make_identity(user_id="user-2")
+
+    result = await retrieve_with_diagnostics(stack.deps, other_user, DOC_TEXT, top_k=3)
+
+    assert result.stale_embedding_chunks == 2
+    assert {c["doc_id"] for c in result.chunks} == {"current"}
+
+
+async def test_a_readable_stale_document_sets_the_flag_with_and_without_hits(stack_factory):
+    stack = stack_factory()
+    await seed_old(stack, "old")
+    assert await stale_count(stack, make_identity()) == 1  # no hits
+    await stack.seed("current", DOC_TEXT)
+    assert await stale_count(stack, make_identity()) == 1  # with hits
 
 
 async def test_warning_names_tenant_model_and_count_but_no_document_text(stack_factory, caplog):

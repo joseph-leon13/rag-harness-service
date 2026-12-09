@@ -148,7 +148,7 @@ def make_retrieve_node(deps: HarnessDeps):
             # Documents the caller can read exist but were embedded with another model/dimension.
             modes.append(ExecutionMode.RETRIEVAL_STALE_EMBEDDINGS)
             logger.warning(
-                "retrieval found nothing but %d readable chunk(s) use another embedding "
+                "%d readable chunk(s) use another embedding "
                 "model/dimension (tenant=%s, model=%s); re-ingest to refresh them",
                 result.stale_embedding_chunks,
                 ctx.identity.tenant_id,
