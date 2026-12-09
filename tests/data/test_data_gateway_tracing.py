@@ -99,6 +99,19 @@ async def exercise(provider) -> None:
 # ---- the refusal ----------------------------------------------------------------------------
 
 
+def test_the_tracing_flag_tuple_is_pinned_literally():
+    # Every other test iterates TRACING_FLAGS, so deleting a flag from the constant would shrink
+    # the tests and the guard together and still pass. Adding a flag means editing this list too.
+    assert tracing_guard.TRACING_FLAGS == (
+        "LANGSMITH_TRACING",
+        "LANGSMITH_TRACING_V2",
+        "LANGCHAIN_TRACING_V2",
+        "LANGCHAIN_TRACING",
+        "LANGCHAIN_HANDLER",
+        "LANGSMITH_OTEL_ENABLED",
+    )
+
+
 @pytest.mark.parametrize("flag", tracing_guard.TRACING_FLAGS)
 @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on", "local", " true "])
 def test_an_enabling_tracing_flag_refuses_the_provider_and_the_app(monkeypatch, flag, value):

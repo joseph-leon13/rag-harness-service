@@ -4,6 +4,9 @@ Contract C2 lists its source modules explicitly, because import-linter finds not
 forbidden module lies inside its own source package. An explicit list can go stale, so this test
 compares it with the package on disk: a new top-level module or package that is not listed would
 be exempt from the rule "the app reaches migrations only through migrations.versioning".
+
+Contract C3 (G9) mirrors the AST gate G1 in tests/modelpathgate.py: it must forbid exactly the
+SDK roots G1 forbids and may ignore exactly the import edges G1 allows, or the two would drift.
 """
 
 import tomllib
@@ -13,6 +16,7 @@ from typing import Any
 import pytest
 
 from rag_harness_service import migrations
+from tests.modelpathgate import G1_IMPORTS
 
 PACKAGE_DIR = Path(migrations.__file__).parent.parent
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
@@ -96,3 +100,56 @@ def test_a_listed_set_without_the_new_module_is_incomplete(
     config = {"contracts": [{"id": "C2", "source_modules": [f"{ROOT}.{n}" for n in listed]}]}
 
     assert missing_sources(config, tmp_path) == ({"newpkg"} if "newpkg" not in listed else set())
+
+
+def _linter_module(path: str) -> str:
+    return f"{ROOT}.{path.removesuffix('.py').replace('/', '.')}"
+
+
+def c3_problems(config: dict[str, Any]) -> list[str]:
+    """How contract C3 differs from gate G1 (empty when they agree)."""
+    c3 = contract(config, "C3")
+    problems: list[str] = []
+    if c3["type"] != "forbidden" or c3["source_modules"] != [ROOT]:
+        problems.append("C3 must be a forbidden contract over the whole root package")
+    # import-linter cannot name a subpackage of an external package: google.genai -> google
+    wanted_roots = {root.split(".")[0] for root in G1_IMPORTS}
+    if set(c3["forbidden_modules"]) != wanted_roots:
+        problems.append(
+            f"forbidden roots {sorted(c3['forbidden_modules'])} != {sorted(wanted_roots)}"
+        )
+    wanted_edges = {
+        f"{_linter_module(module)} -> {root.split('.')[0]}"
+        for root, modules in G1_IMPORTS.items()
+        for module in modules
+    }
+    if set(c3["ignore_imports"]) != wanted_edges:
+        problems.append(f"ignored edges {sorted(c3['ignore_imports'])} != {sorted(wanted_edges)}")
+    return problems
+
+
+def test_c3_agrees_with_the_ast_gate_g1() -> None:
+    assert c3_problems(importlinter_config()) == []
+
+
+def test_c3_ignores_only_the_seam_and_the_tracing_guard() -> None:
+    assert set(contract(importlinter_config(), "C3")["ignore_imports"]) == {
+        f"{ROOT}.gateway.client -> openai",
+        f"{ROOT}.gateway.client -> langchain_openai",
+        f"{ROOT}.core.tracing_guard -> langsmith",
+    }
+
+
+def test_c3_check_reports_a_widened_allowance_a_dropped_root_and_a_narrowed_source() -> None:
+    base = contract(importlinter_config(), "C3")
+
+    def variant(**changes: Any) -> dict[str, Any]:
+        return {"contracts": [{**base, **changes}]}
+
+    widened = variant(ignore_imports=[*base["ignore_imports"], f"{ROOT}.services.rag -> openai"])
+    assert c3_problems(widened)
+    dropped = variant(forbidden_modules=[m for m in base["forbidden_modules"] if m != "boto3"])
+    assert c3_problems(dropped)
+    narrowed = variant(source_modules=[f"{ROOT}.services"])
+    assert c3_problems(narrowed)
+    assert c3_problems(variant(ignore_imports=[])), "a contract with no allowance blocks the seam"

@@ -207,7 +207,9 @@ def test_make_dev_secrets_main_prints_no_secret_value(
     assert (tmp_path / ".env.test").exists()
 
 
-def test_make_dev_secrets_writes_a_private_env_test_with_both_urls(tmp_path: Path) -> None:
+def test_make_dev_secrets_writes_a_private_env_test_with_the_urls_and_gateway_lines(
+    tmp_path: Path,
+) -> None:
     module = _load_make_dev_secrets()
     secrets_dir, env_test = tmp_path / "secrets", tmp_path / ".env.test"
     module.ensure_secrets(secrets_dir)
@@ -219,3 +221,34 @@ def test_make_dev_secrets_writes_a_private_env_test_with_both_urls(tmp_path: Pat
         f"postgresql://rag_app:{app_pw}@127.0.0.1:55432/rag_test"
     )
     assert values["RAG_TEST_ADMIN_DATABASE_URL"].startswith("postgresql://rag_owner:")
+    assert values["RAG_TEST_GATEWAY_URL"] == "http://127.0.0.1:54000"
+    service_key = (secrets_dir / "gateway_api_key").read_text()
+    assert values["RAG_TEST_GATEWAY_API_KEY"] == service_key
+    assert service_key.startswith("sk-")
+    assert set(values) == {
+        "RAG_TEST_DATABASE_URL",
+        "RAG_TEST_ADMIN_DATABASE_URL",
+        "RAG_TEST_GATEWAY_URL",
+        "RAG_TEST_GATEWAY_API_KEY",
+    }
+    # the master and the eval keys are never copied into the test file
+    for other in ("gateway_master_key", "gateway_eval_api_key"):
+        assert (secrets_dir / other).read_text() not in env_test.read_text()
+
+
+def test_make_dev_secrets_env_test_follows_a_rotated_service_key(tmp_path: Path) -> None:
+    module = _load_make_dev_secrets()
+    secrets_dir, env_test = tmp_path / "secrets", tmp_path / ".env.test"
+    module.ensure_secrets(secrets_dir)
+    (secrets_dir / "gateway_api_key").write_text("sk-rotated-0123456789\n", encoding="utf-8")
+    module.write_env_test(secrets_dir, env_test)
+    assert "RAG_TEST_GATEWAY_API_KEY=sk-rotated-0123456789\n" in env_test.read_text()
+
+
+def test_make_dev_secrets_env_test_fails_loudly_without_the_service_key(tmp_path: Path) -> None:
+    module = _load_make_dev_secrets()
+    secrets_dir = tmp_path / "secrets"
+    module.ensure_secrets(secrets_dir)
+    (secrets_dir / "gateway_api_key").unlink()
+    with pytest.raises(FileNotFoundError):
+        module.write_env_test(secrets_dir, tmp_path / ".env.test")

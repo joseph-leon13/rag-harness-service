@@ -315,4 +315,4 @@ def test_pyproject_pins_runtime_dependencies_exactly_and_registers_the_eval_entr
     assert "snowballstemmer==3.1.1" in dependencies
     assert project["project"]["scripts"]["rag-eval"] == "rag_harness_service.evals.cli:main"
     markers = project["tool"]["pytest"]["ini_options"]["markers"]
-    assert {marker.split(":")[0] for marker in markers} == {"postgres", "beir"}
+    assert {marker.split(":")[0] for marker in markers} == {"postgres", "beir", "gateway"}

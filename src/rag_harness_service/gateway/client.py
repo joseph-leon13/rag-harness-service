@@ -41,15 +41,19 @@ from rag_harness_service.gateway.hooks import (
 )
 from rag_harness_service.gateway.preflight import GatewayReport, verify_gateway
 
+# Only GatewayModelProvider is public: tests/modelpathgate.py asserts this `__all__` and that only
+# container.py imports the class (nothing may reach the SDK modules through this module).
+__all__ = ["GatewayModelProvider"]
+
 # Headers the SDK adds from OPENAI_ORG_ID / OPENAI_PROJECT_ID even when the argument is None. A
 # Gateway key has no organisation; an ambient value must never reach the wire.
-AMBIENT_HEADERS = ("openai-organization", "openai-project")
-CHAT_CACHE_SIZE = 32
-EMBEDDINGS_CACHE_SIZE = 8
+_AMBIENT_HEADERS = ("openai-organization", "openai-project")
+_CHAT_CACHE_SIZE = 32
+_EMBEDDINGS_CACHE_SIZE = 8
 
 
 def _strip_ambient_headers(request: Any) -> None:
-    for name in AMBIENT_HEADERS:
+    for name in _AMBIENT_HEADERS:
         if name in request.headers:
             del request.headers[name]
 
@@ -95,10 +99,10 @@ class GatewayModelProvider:
         self._api_key: SecretStr = api_key
         self._verify_transport = verify_transport
         # Late-bound so tests can count builds. lru_cache never stores an exception.
-        self._chat_cached = lru_cache(maxsize=CHAT_CACHE_SIZE)(
+        self._chat_cached = lru_cache(maxsize=_CHAT_CACHE_SIZE)(
             lambda alias, temperature: self._build_chat(alias, temperature)
         )
-        self._embed_cached = lru_cache(maxsize=EMBEDDINGS_CACHE_SIZE)(
+        self._embed_cached = lru_cache(maxsize=_EMBEDDINGS_CACHE_SIZE)(
             lambda alias, dimensions: self._build_embeddings(alias, dimensions)
         )
         client_args: dict[str, Any] = {"trust_env": False, "follow_redirects": False}

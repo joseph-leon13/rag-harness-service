@@ -9,7 +9,8 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from rag_harness_service.migrations.connection import migration_conninfo
-from rag_harness_service.migrations.runner import MigrationError, migrate
+from rag_harness_service.migrations.runner import migrate
+from rag_harness_service.migrations.versioning import MigrationError
 
 EXIT_OK = 0
 EXIT_PENDING = 1

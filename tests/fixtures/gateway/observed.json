@@ -1,0 +1,84 @@
+{
+  "m1_readiness": {
+    "status": 200,
+    "version": "1.112.3"
+  },
+  "m2_models": {
+    "aliases": [
+      "embed",
+      "fast",
+      "smart"
+    ],
+    "status": 200
+  },
+  "m3_denied GET /key/info": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m3_denied GET /user/list": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m3_denied GET /v1beta/agents": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m3_denied POST /key/generate": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m3_denied POST /model/new": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m3_denied POST /v1/responses": {
+    "error_code": null,
+    "error_type": null,
+    "status": 403
+  },
+  "m4_unknown_alias": {
+    "error_code": "403",
+    "error_type": "key_model_access_denied",
+    "status": 403
+  },
+  "m5_chat_to_embedding_alias": {
+    "error_code": "400",
+    "error_type": "invalid_request_error",
+    "status": 400
+  },
+  "m5_embeddings_to_chat_alias": {
+    "error_code": "500",
+    "error_type": "internal_server_error",
+    "status": 500
+  },
+  "m6_body_api_base": {
+    "error_code": "401",
+    "error_type": "auth_error",
+    "status": 401
+  },
+  "m6_body_api_key": {
+    "error_code": "500",
+    "error_type": "internal_server_error",
+    "status": 500
+  },
+  "m6_body_base_url": {
+    "error_code": "401",
+    "error_type": "auth_error",
+    "status": 401
+  },
+  "m6_body_model_list": {
+    "error_code": "401",
+    "error_type": "auth_error",
+    "status": 401
+  },
+  "m6_body_user_config": {
+    "error_code": "401",
+    "error_type": "auth_error",
+    "status": 401
+  }
+}

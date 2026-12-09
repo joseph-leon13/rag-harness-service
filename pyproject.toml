@@ -57,6 +57,7 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "postgres: needs the Postgres test database; skipped when it is not configured",
     "beir: needs downloaded BEIR data in the eval cache; skipped otherwise",
+    "gateway: needs a running LiteLLM Gateway (RAG_TEST_GATEWAY_URL and RAG_TEST_GATEWAY_API_KEY); skipped otherwise",
 ]
 
 [tool.ruff]
@@ -119,4 +120,32 @@ forbidden_modules = [
     "rag_harness_service.migrations.schema",
     "rag_harness_service.migrations.adoption",
     "rag_harness_service.migrations.env",
+]
+
+[[tool.importlinter.contracts]]
+id = "C3"
+name = "Model SDKs are imported only by the Gateway seam (GATEWAY-PLAN G9, mirrors AST gate G1)"
+type = "forbidden"
+source_modules = ["rag_harness_service"]
+forbidden_modules = [
+    "openai",
+    "langchain_openai",
+    "langsmith",
+    "litellm",
+    "boto3",
+    "botocore",
+    "anthropic",
+    "langchain_anthropic",
+    "langchain_aws",
+    "google", # the whole namespace: import-linter cannot name a subpackage of an external package
+    "cohere",
+    "mistralai",
+    "sentence_transformers",
+    "torch",
+    "transformers",
+]
+ignore_imports = [
+    "rag_harness_service.gateway.client -> openai",
+    "rag_harness_service.gateway.client -> langchain_openai",
+    "rag_harness_service.core.tracing_guard -> langsmith",
 ]
