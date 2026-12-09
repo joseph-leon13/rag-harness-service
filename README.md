@@ -2,11 +2,12 @@
 
 A multi-tenant retrieval-augmented question-answering service: FastAPI in front, a LangGraph
 harness behind it, and a single model path: every chat and embedding call goes through a LiteLLM
-Gateway by alias (the Gateway holds the model ids and the provider credentials; the service holds
-a scoped key). Storage sits behind repository interfaces: the default is
-in-memory (tests and quick local runs); `STORAGE_BACKEND=postgres` selects durable Postgres +
-pgvector repositories, and `CHECKPOINTER=postgres` (a separate setting, default `memory`) selects
-the LangGraph Postgres checkpointer. Set both for durability (see "Run with Docker").
+Gateway by alias ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)). The Gateway
+holds the model ids and the provider credentials; the service holds a scoped key. Storage sits
+behind repository interfaces: the default is in-memory (tests and quick local runs);
+`STORAGE_BACKEND=postgres` selects durable Postgres + pgvector repositories, and
+`CHECKPOINTER=postgres` (a separate setting, default `memory`) selects the LangGraph Postgres
+checkpointer. Set both for durability (see "Run with Docker").
 
 ## What this is
 
@@ -23,7 +24,7 @@ What is built today, and what is planned:
 | Clearance levels and per-document ownership | Built |
 | LangGraph harness with human review of low-confidence answers, streaming, rewind | Built |
 | Schema managed by Alembic, with drift gates ([ADR 0001](docs/adr/0001-alembic-and-sqlalchemy-core.md)) | Built |
-| One model gateway (LiteLLM) with a free local-model profile | Planned |
+| One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; never run against real models, see the checklist in the ADR |
 | OpenTelemetry traces and metrics, durable uploads with retry | Planned |
 | Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
@@ -35,10 +36,10 @@ flowchart LR
     C[Client] -->|bearer token| API[FastAPI /api/v1]
     API --> H[LangGraph harness]
     H --> R[Retrieval]
-    H --> M[Model gateway]
+    H --> M[LiteLLM Gateway<br/>aliases, scoped key]
     R --> DB[(Postgres + pgvector)]
     API --> DB
-    M --> B[Model provider]
+    M --> B[Local or cloud models]
     DB -.- RLS[Row-level security<br/>tenant + clearance]
 ```
 
@@ -78,16 +79,14 @@ document returns the same `404` as one that does not exist.
 
 ```mermaid
 flowchart LR
-    S[Service] -->|alias only, scoped key| GW[LiteLLM gateway]
-    GW --> LO[Local models<br/>development]
-    GW --> BR[Cloud models<br/>published results]
-    S -.->|OTLP| OT[OpenTelemetry collector]
-    GW -.-> OT
+    S[Service] -.->|OTLP| OT[OpenTelemetry collector]
+    GW[LiteLLM Gateway] -.-> OT
 ```
 
-The service will name models by alias only; the gateway decides which model answers. Development
-runs on free local models; published numbers come from the cloud models, and every result records
-which model produced it. Nothing in this section is built yet.
+The Gateway and the alias-only model path are built (see "Model gateway" below). Development is
+meant to run on free local models, with published numbers coming from cloud models and every result
+recording which model produced it; the cloud configuration is an untested example and nothing has
+run against a real model yet. Tracing and metrics are not built.
 
 ### Results
 
@@ -109,12 +108,16 @@ Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-cp .env.example .env            # then set JWT_SECRET; empty values mean "use the default"
+cp .env.example .env            # then set JWT_SECRET, GATEWAY_BASE_URL and GATEWAY_API_KEY
 uv run uvicorn rag_harness_service.main:app --reload
 ```
 
 Importing `rag_harness_service.main` builds the app, so a bad configuration (for example a weak
-`JWT_SECRET` outside `ENVIRONMENT=development`) stops the process at startup. Interactive API
+`JWT_SECRET` outside `ENVIRONMENT=development`) stops the process at startup. So does a missing
+`GATEWAY_BASE_URL` or `GATEWAY_API_KEY`, in every environment, and a Gateway that fails
+verification (see "Model gateway"): the app needs a running Gateway. Start one with the Compose
+`gateway` profile below (it listens on `127.0.0.1:54000`; the scoped key is the content of
+`secrets/gateway_api_key`), or use `docker compose --profile dev up` to run everything. Interactive API
 docs (`/docs`, `/redoc`, `/openapi.json`) are served only when `ENVIRONMENT=development`; they
 are unauthenticated, so they return `404` in staging and production.
 
@@ -126,27 +129,33 @@ uv run ruff format
 uv run ruff check
 ```
 
-All tests use fake chat models and deterministic hashing embeddings: no network, no model provider.
+The default test run uses fake chat models and deterministic hashing embeddings: no network, no
+model provider, no Gateway (the marker-gated live Gateway smoke tests are skipped; see "Testing the
+gateway").
 
 ## Run with Docker
 
 Prerequisites: Docker with Compose v2.24 or newer (`env_file` with `required: false`), and `uv`.
-Everything runs under the fixed Compose project name `rag-harness`; the volume is
-`rag-harness-pgdata` and the network `rag-harness-backend`.
+Everything runs under the fixed Compose project name `rag-harness`; the volumes are
+`rag-harness-pgdata` and `rag-harness-gwdata`, and the networks `rag-harness-backend`,
+`rag-harness-gatewayfront` and `rag-harness-gatewaydb`.
 
 ```bash
 uv run python scripts/make_dev_secrets.py   # secrets/* (kept if present) and .env.test
+cp -n gateway.env.example gateway.env       # where the Gateway finds the local model servers
 cp -n compose.env.example compose.env       # optional, non-secret app settings
 docker compose --profile dev build
-docker compose --profile dev up -d          # db -> migrate (one-shot) -> app
-docker compose --profile dev ps -a          # migrate: Exited (0); app: healthy
+docker compose --profile dev up -d          # db -> migrate; gateway-db -> gateway -> gateway-bootstrap; then app
+docker compose --profile dev ps -a          # migrate, gateway-bootstrap: Exited (0); the rest: healthy
 curl -fsS 127.0.0.1:58000/api/v1/health
 curl -fsS 127.0.0.1:58000/api/v1/ready
 ```
 
-Profiles: `test` starts only the database (what the Postgres tests use); `dev` starts the
-database, the `migrate` one-shot and the app. Published ports are bound to `127.0.0.1` only:
-Postgres on `55432`, the app on `58000`. Put a TLS-terminating proxy in front for anything else.
+Profiles: `test` starts only the database (what the Postgres tests use); `gateway` starts the
+Gateway alone (`gateway-db`, `gateway`, `gateway-bootstrap`; what the smoke tests use); `dev`
+starts everything. Published ports are bound to `127.0.0.1` only: Postgres on `55432`, the app on
+`58000`, the Gateway on `54000`. Put a TLS-terminating proxy in front for anything else. The
+Gateway is reached over plain `http` on a private Compose network, so that hop is not encrypted.
 
 **Migrations are an explicit step.** `rag-migrate` (the `migrate` service; `rag-migrate --check`
 exits 1 if anything is pending) applies the Alembic revisions in
@@ -193,14 +202,50 @@ what isolates tenants in the `rag` tables; the app refuses to start under such a
 
 **Secrets.** Passwords and the JWT secret are Compose secret files under `secrets/`, mounted at
 `/run/secrets` and read through `RAG_SECRETS_DIR`; they never appear in `docker inspect` or an
-image layer. The app mounts only `database_password` and `jwt_secret`; `migrate` mounts only the
-owner password. File-sourced Compose secrets are bind mounts that ignore `mode`, `uid` and `gid`,
+image layer. The app mounts only `database_password`, `jwt_secret` and the scoped `gateway_api_key`; `migrate`
+mounts only the owner password. File-sourced Compose secrets are bind mounts that ignore `mode`, `uid` and `gid`,
 so `make_dev_secrets.py` writes the files 0644 inside a 0700 `secrets/` directory: the
 directory protects them on the host, and the postgres (uid 999) and app (uid 10001) containers
-can read them. Passwords are baked into the volume at first initialization, so the script never
-overwrites an existing file. Only non-secret settings go through `compose.env`. The image runs as
+can read them. Passwords are baked into the volume at first initialization, and the Gateway salt
+key must not change once the Gateway has used it, so the script never overwrites an existing file.
+It also creates the Gateway keys and two fixed placeholder upstream keys (not secrets: the
+Gateway requires some key string for an OpenAI-compatible server). Only non-secret settings go
+through `compose.env` and `gateway.env`. The image runs as
 UID 10001 with a root-owned, read-only virtualenv, a read-only root filesystem, a tmpfs `/tmp`,
 all capabilities dropped and `no-new-privileges`.
+
+**Model gateway.** Compose runs a LiteLLM Gateway (`gateway`, image pinned by tag and digest) with
+its own Postgres (`gateway-db`) and a one-shot `gateway-bootstrap` that registers the scoped keys of
+`docker/litellm/keys.yaml`. The `gateway` and `gateway-db` services share the internal
+`gatewaydb` network, so the Gateway cannot reach the tenant database and the app cannot reach
+`gateway-db`; the app and the Gateway share `gatewayfront`. Only `gateway` and `gateway-bootstrap`
+mount the master key; the app holds a key limited to the aliases `fast`, `smart` and `embed`,
+three routes and a budget. The Gateway runs with a read-only root, all capabilities dropped and
+`no-new-privileges`. Provider credentials would exist only in `gateway`.
+
+The Gateway is configured by `docker/litellm/config.yaml`, the only place model ids live. Its
+default is the **local profile**: all three aliases point at OpenAI-compatible servers on the host,
+with the base URLs in `gateway.env` (copy `gateway.env.example`). The served model names in the
+config (a Qwen chat model and `bge-m3`) and the ports in the example are **guesses until someone
+runs the stack against real servers**. A cloud configuration exists only as an untested,
+unmounted example (`docker/litellm/config.bedrock.example.yaml`).
+
+*Reachability.* Inside the Gateway container `127.0.0.1` is the container itself. The example URLs
+use `host.docker.internal`, which Compose maps to the host gateway address. That reaches a server
+published on the host's bridge address or on `0.0.0.0`, but **not one published only on the
+host's `127.0.0.1`** (the usual loopback-only port mapping). Whether your servers are reachable
+this way has not been verified; the symptom is upstream errors on the first call.
+
+*Rebuild after changing `src/`.* `gateway-bootstrap` runs from the app image, so its code is baked
+in at build time: run `docker compose build app` (one image serves `migrate`, `gateway-bootstrap`
+and `app`) before bringing the stack up, or it runs the previous version of itself.
+
+At startup the app verifies the Gateway and refuses to start unless readiness reports a healthy
+Gateway with a connected database and a version, and the key's model list contains every
+configured alias. Failed model calls are classified (`server`, `throttled`, `timeout`,
+`rejected`, `malformed`, `unknown`, `unreachable`) and answered as `502 UPSTREAM_MODEL_ERROR`;
+the kind is in the log. Each call carries the request's trace id in `x-litellm-trace-id`. Design
+and residuals: [ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md).
 
 **Durability and replicas.** Ingest jobs are durable rows with a lease that a heartbeat renews
 (`INGEST_HEARTBEAT_SECONDS`). At startup and periodically a sweep marks jobs whose lease is at
@@ -214,8 +259,8 @@ Compose database).
 **Teardown (this project only).**
 
 ```bash
-docker compose --profile dev --profile test down      # keeps the rag-harness-pgdata volume
-docker compose --profile dev --profile test down -v   # ALSO deletes rag-harness-pgdata
+docker compose --profile dev --profile test down      # keeps the rag-harness-pgdata and -gwdata volumes
+docker compose --profile dev --profile test down -v   # ALSO deletes both (Gateway keys and spend too)
 ```
 
 Never run `docker volume prune` or `docker system prune` on a shared host: they remove
@@ -304,10 +349,14 @@ at least 32 characters.
 | `ADMIN_ROLE` | `admin` | Role name required for admin endpoints. |
 | `GATEWAY_BASE_URL` | none | OpenAI-compatible base of the Gateway, e.g. `http://gateway:4000/v1` (set with `GATEWAY_API_KEY`; plain http only for loopback or a single-label host name). Required to start the service. |
 | `GATEWAY_API_KEY` | none | Scoped virtual key (env or the `gateway_api_key` secret file). |
-| removed names | refused | `AWS_PARTITION`, `GATEWAY_BACKEND`, `BEDROCK_*`, `LITELLM_*`, `MODEL_CATALOG_*` and `ENABLE_REDUCTO`/`REDUCTO_API_KEY` stop startup when set and non-empty. |
+| removed names | refused | `AWS_PARTITION`, `GATEWAY_BACKEND`, `BEDROCK_ENDPOINT_URL`, `BEDROCK_USE_FIPS`, `LITELLM_BASE_URL`/`LITELLM_API_KEY`, `MODEL_CATALOG_*` and `ENABLE_REDUCTO`/`REDUCTO_API_KEY` stop startup when set and non-empty, so a stale `.env` cannot look as if it still works. The FIPS and partition ones point at [ADR 0003](docs/adr/0003-fips-and-govcloud-not-configured-here.md). `AWS_REGION` is ignored. |
+| `LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2` and similar | refused | Not settings: a truthy value stops startup, because ambient LangChain tracing would send every prompt (which holds tenant documents) to a third party. Tracing is forced off for the process. |
 | `CHAT_ALIAS_FAST` | `fast` | Alias for compaction. |
 | `CHAT_ALIAS_SYNTHESIS` | `smart` | Default alias for answers. |
 | `EMBEDDING_ALIAS` | `embed` | Alias for embeddings. |
+| `EMBEDDING_DIMENSIONS` | none | Vector width the Gateway returns (1 to 16000); sent with each call when set, and every response is checked against it. |
+| `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` | empty | Text prepended to queries and to documents, for models that need it (at most 512 characters; double-quote a value to carry `\n`). |
+| `CHAT_ALIASES_ALLOWED` | none | Comma-separated extra chat aliases a request may name. The three configured chat roles are always allowed. |
 | `EVAL_JUDGE_ALIAS` | none | Chat alias for the LLM judge; use a stronger model than the one being judged. |
 | `MODEL_TIMEOUT_SECONDS` | `60` | Read timeout per model call. |
 | `MODEL_MAX_ATTEMPTS` | `3` | Total attempts per model call. |
@@ -333,6 +382,9 @@ at least 32 characters.
 | `INGEST_MAX_CONCURRENT_JOBS` | `2` | Concurrent ingest jobs per process. |
 | `INGEST_JOB_LEASE_SECONDS` / `INGEST_HEARTBEAT_SECONDS` | `300` / `30` | Job lease and heartbeat; the lease must be at least 3x the heartbeat. |
 | `MIGRATION_DATABASE_URL` / `MIGRATION_DATABASE_PASSWORD` | none | `rag-migrate` only: owner connection (password also via the `migration_database_password` secret file). |
+
+The alias, the dimensions and both prefixes together form the **embedding identity** stored with
+every chunk: change any of them and existing chunks are stale until re-ingested (see "Known gaps").
 
 `.env.example` lists every variable with an empty value. `Settings` sets `env_ignore_empty=True`,
 so an unedited copy loads and every empty variable falls back to its default (a test covers it).
@@ -371,9 +423,35 @@ changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag tu
   transaction.
 - Eval runs force HITL off and use a fresh `eval-<uuid>` thread per sample.
 - The model path is one seam (`gateway/client.py`) against one Gateway URL with one scoped key;
-  the environment cannot redirect it (a hostile-environment test pins that).
+  the environment cannot redirect it (a hostile-environment test pins that). Static gates fail the
+  build when new code imports a provider SDK or a network client outside the allowed modules, names
+  a provider hostname, or adds a provider dependency. That is a tripwire against accidents, not a
+  proof: it does not stop someone who edits the gates or builds an import at runtime. What carries
+  the weight is physical: the app container holds no provider credential.
+- The Gateway holds every provider credential, so it is the highest-value target in the stack. Its
+  published port is loopback-only, its admin UI and docs routes are off, and the app's key cannot
+  call admin routes.
 - The Postgres checkpointer uses a strict msgpack serializer, and the image also sets
   `LANGGRAPH_STRICT_MSGPACK=true`. Graph state is kept to safe types so strict mode is safe.
+
+## Testing the gateway
+
+The default `uv run pytest` needs no Gateway. The smoke tests in `tests/gateway/` run against a live
+Gateway and are skipped unless both `-m gateway` is given and `RAG_TEST_GATEWAY_URL` and
+`RAG_TEST_GATEWAY_API_KEY` are set (`scripts/make_dev_secrets.py` writes both into the gitignored
+`.env.test`):
+
+```bash
+docker compose --profile gateway up -d    # gateway-db, gateway, gateway-bootstrap
+uv run pytest -m gateway
+```
+
+They need no upstream model and no money: each case is decided by the Gateway before any provider
+call (readiness, the model list, denied routes, an unknown alias, a chat call to an embedding alias,
+client-supplied `api_base` and similar). The observed statuses are committed in
+`tests/fixtures/gateway/observed.json`; set `RAG_TEST_GATEWAY_RECORD=1` to rewrite it. Anything that
+needs a real model is the manual checklist in
+[ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md).
 
 ## License
 
@@ -400,7 +478,7 @@ Persistence and platform:
 - Episodic memory is recorded but not injected into prompts. The
   tools registry (per-tool required clearance) exists but is not wired into the graph.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
-- This service makes no FIPS or GovCloud claim; the Gateway's own configuration decides.
+- No FIPS or GovCloud claim is made for any traffic or container ([ADR 0003](docs/adr/0003-fips-and-govcloud-not-configured-here.md)).
 
 Authorization gaps (known, not fixed):
 
@@ -460,12 +538,22 @@ Authorization gaps (known, not fixed):
 
 Model gateway and configuration:
 
-- Changing the embedding alias leaves old vectors from another model or dimension; search only
-  compares same-model, same-dimension vectors, so queries answer "insufficient context" (now
-  flagged with the `retrieval_stale_embeddings` execution mode) until documents are re-ingested.
-- Model ids live only in the Gateway config (`docker/litellm/config.yaml`); the service sends
-  aliases. The ids in that config are **unverified** until someone runs the stack against the real
-  servers.
+- Changing the embedding identity (alias, dimensions or either prefix) leaves old vectors from
+  another space; search only compares vectors with the same identity, so queries answer
+  "insufficient context" (flagged with the `retrieval_stale_embeddings` execution mode) until
+  documents are re-ingested.
+- Nothing has run against a real chat or embedding model. The served model names in
+  `docker/litellm/config.yaml` and the ports in `gateway.env.example` are guesses, and the manual
+  checklist in ADR 0002 (real answers, embedding width, streaming, budget errors, the image
+  signature) has not been run.
+- The service cannot see a model swapped behind an unchanged alias on a deployed Gateway: the
+  frozen-alias test covers only the repository's config. Vectors from the new model would be
+  compared with the old ones under the same identity.
+- A body `api_key` is accepted by this Gateway version, and an embeddings call sent to a chat alias
+  is not blocked by it; the service never sends the former and its alias policy guards the latter.
+- The Gateway image is pinned and its signature check has not been run; a newer security advisory
+  needs a human to bump the pin.
+- One app replica, so the Gateway adds no scale yet.
 
 Ingestion and operations:
 
