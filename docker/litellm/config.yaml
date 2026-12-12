@@ -1,4 +1,4 @@
-# LiteLLM Gateway config: the ONLY place model ids and upstream wiring live (GATEWAY-PLAN D6).
+# LiteLLM Gateway config: the ONLY place model ids and upstream wiring live (ADR 0002).
 # This is the LOCAL profile, the default: `fast`, `smart` and `embed` point at OpenAI-compatible
 # servers (vLLM) on the inference host. Cloud (Bedrock) is NOT the default; see
 # config.bedrock.example.yaml (an UNTESTED, UNSUPPORTED example that nothing mounts).
@@ -18,7 +18,7 @@
 # - both base URLs end in /v1 and are reachable FROM INSIDE the gateway container (see
 #   gateway.env.example: a server bound to host 127.0.0.1 is not).
 #
-# Embedding aliases are FROZEN once released (GATEWAY-PLAN D3): never repoint `embed`; add a new
+# Embedding aliases are FROZEN once released (ADR 0002): never repoint `embed`; add a new
 # alias, re-ingest, and add a row to FROZEN_EMBEDDING_ALIASES in the config test.
 model_list:
   - model_name: fast
@@ -42,7 +42,7 @@ model_list:
 
 litellm_settings:
   request_timeout: 55 # below the service's 60 s client timeout (tested)
-  num_retries: 0 # one retry layer: the service client (D4); also set under router_settings
+  num_retries: 0 # one retry layer: the service client (ADR 0002); also set under router_settings
   set_verbose: false # a verbose Gateway prints prompts
   json_logs: true
 

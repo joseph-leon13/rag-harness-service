@@ -46,7 +46,7 @@ _HOST_LABEL = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 _FALLBACK = (
     "If this Gateway does not accept a caller-chosen key value, register the keys with a host "
-    "script instead (GATEWAY-PLAN D7, option C)."
+    "script instead (ADR 0002)."
 )
 _DUPLICATE_HINT = " A key with this alias or value may already exist outside the policy."
 

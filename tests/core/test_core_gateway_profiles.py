@@ -91,7 +91,7 @@ def profile_differences(base: dict[str, Any], other: dict[str, Any]) -> list[str
     elif embedding_alias_of(base) == embedding_alias_of(other):
         out.append(
             "the embedding alias is the same name: another embedding model needs a new alias "
-            "(D3), or the stored vectors would silently mix"
+            "(ADR 0002), or the stored vectors would silently mix"
         )
     return out
 

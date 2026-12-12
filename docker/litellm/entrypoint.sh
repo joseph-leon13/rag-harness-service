@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gateway wrapper (GATEWAY-PLAN D5): LiteLLM has no *_FILE secret convention, so this script
+# Gateway wrapper (ADR 0002): LiteLLM has no *_FILE secret convention, so this script
 # applies Docker's for the names listed in GATEWAY_FILE_ENV: when NAME_FILE is set it exports
 # NAME with that file's content (trailing CR and LF removed), then it execs the image's own
 # entrypoint (the first argument) with the rest. Compose therefore carries only *_FILE pointers

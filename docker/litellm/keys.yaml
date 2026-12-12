@@ -1,4 +1,4 @@
-# Virtual-key policy (GATEWAY-PLAN D7). Read by gateway/bootstrap.py (mounted read-only into
+# Virtual-key policy (ADR 0002). Read by gateway/bootstrap.py (mounted read-only into
 # `gateway-bootstrap`, never baked into an image) and by tests/core/test_core_gateway_config.py.
 # `secret` names the Compose secret file that holds the key VALUE to register; the value is never
 # written here. Every value must start with `sk-` and be at least 16 characters (the Gateway

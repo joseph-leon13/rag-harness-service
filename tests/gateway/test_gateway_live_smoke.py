@@ -1,4 +1,4 @@
-"""Live smoke test against a running LiteLLM Gateway (GATEWAY-PLAN GW5, cases M1 to M6).
+"""Live smoke test against a running LiteLLM Gateway (ADR 0002).
 
 Needs no upstream model and no money: every case is decided by the Gateway before a provider call.
 Skipped unless RAG_TEST_GATEWAY_URL and RAG_TEST_GATEWAY_API_KEY are configured

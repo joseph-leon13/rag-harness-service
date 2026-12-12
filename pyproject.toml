@@ -124,7 +124,7 @@ forbidden_modules = [
 
 [[tool.importlinter.contracts]]
 id = "C3"
-name = "Model SDKs are imported only by the Gateway seam (GATEWAY-PLAN G9, mirrors AST gate G1)"
+name = "Model SDKs are imported only by the Gateway seam (ADR 0002)"
 type = "forbidden"
 source_modules = ["rag_harness_service"]
 forbidden_modules = [

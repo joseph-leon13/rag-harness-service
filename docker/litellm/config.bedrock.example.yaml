@@ -7,7 +7,7 @@
 # To try it you would: mount this file instead of config.yaml, add the AWS credentials to the
 # `gateway` service only (as *_FILE secrets, via the entrypoint), set AWS_REGION_NAME in
 # gateway.env, list the new aliases in keys.yaml, and add `embed-titan-v2` to the frozen table in
-# tests/core/test_core_gateway_config.py. No FIPS or GovCloud claim is made (GATEWAY-PLAN D9).
+# tests/core/test_core_gateway_config.py. No FIPS or GovCloud claim is made (ADR 0002).
 # The same security lint as config.yaml runs on this file; the rest is untested.
 model_list:
   - model_name: fast

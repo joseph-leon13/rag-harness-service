@@ -1,4 +1,4 @@
-"""G1 to G4, G10, G11: the service reaches models only through gateway/client.py (GATEWAY-PLAN 5).
+"""G1 to G4, G10, G11: the service reaches models only through gateway/client.py (ADR 0002).
 
 The gates live in tests/modelpathgate.py as functions over a root directory. A rule is proven here
 by writing its violation into a STUB tree (every real src path, empty files) and asserting the gate

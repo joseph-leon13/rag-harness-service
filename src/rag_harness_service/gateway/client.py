@@ -4,7 +4,7 @@ Every chat and embedding model the service uses is built here, against exactly o
 (GATEWAY_BASE_URL) with exactly one credential (GATEWAY_API_KEY, a scoped virtual key). This is the
 only module that imports `openai` and `langchain_openai`.
 
-Why every line of the constructors is explicit (GATEWAY-PLAN D1, D4, D8):
+Why every line of the constructors is explicit (ADR 0002):
 - `base_url`, `api_key`, `organization=None`, `openai_proxy=None` and `output_version=None`: the
   SDKs read OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_ORG_ID, OPENAI_PROXY, LC_OUTPUT_VERSION and
   more from the environment when a value is not given. Explicit values mean the environment cannot

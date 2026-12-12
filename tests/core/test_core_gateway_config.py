@@ -1,4 +1,4 @@
-"""Static lint of the Gateway config and key policy (GATEWAY-PLAN D6, gate G8). No containers.
+"""Static lint of the Gateway config and key policy (ADR 0002). No containers.
 
 `lint_config` and `lint_keys` return violation strings, so each rule has a test that feeds a bad
 document and sees the violation (the mutation proof that lives inside the suite), next to the test
@@ -25,7 +25,7 @@ EXAMPLE_PATH = LITELLM_DIR / "config.bedrock.example.yaml"
 KEYS_PATH = LITELLM_DIR / "keys.yaml"
 COMPOSE_PATH = ROOT / "docker-compose.yml"
 
-# Embedding aliases are FROZEN once released (D3): repointing one silently mixes vector spaces under
+# Embedding aliases are FROZEN once released (ADR 0002): repointing one silently mixes vector spaces under
 # one stored identity. A new embedding model is a new alias, a re-ingest and a new row here.
 FROZEN_EMBEDDING_ALIASES = {
     "embed": "a39069eebdd55dc423a0699feaba71435cf48dbb4a82546f69c82a890b870002",
@@ -61,7 +61,7 @@ FORBIDDEN_GENERAL_SETTINGS = {
     "database_url",
     "salt_key",
 }
-# Alias names that LangChain's ChatOpenAI treats as OpenAI models (GATEWAY-PLAN S3).
+# Alias names that LangChain's ChatOpenAI treats as OpenAI models (ADR 0002).
 OPENAI_LOOKING = re.compile(r"(gpt-|o\d|chatgpt|text-embedding)")
 EMBEDDING_ALIAS = re.compile(r"embed(-[a-z0-9][a-z0-9.-]*)?")
 CHAT_ALIAS = re.compile(r"[a-z][a-z0-9.-]*")

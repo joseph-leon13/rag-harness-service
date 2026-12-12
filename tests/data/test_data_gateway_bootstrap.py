@@ -1,4 +1,4 @@
-"""gateway-bootstrap over a mock transport: cases B1 to B7 of GATEWAY-PLAN section 7, plus the
+"""gateway-bootstrap over a mock transport: cases B1 to B7, plus the
 policy, key-value and URL refusals that protect the master key. No network, no Gateway."""
 
 import copy
@@ -241,7 +241,7 @@ def test_b5_a_rejected_caller_chosen_key_exits_two_and_names_the_fallback(
     gateway.generate_status = 400
     assert run_main(gateway) == 2
     err = capsys.readouterr().err
-    assert "HTTP 400" in err and "host script" in err and "option C" in err
+    assert "HTTP 400" in err and "host script" in err and "ADR 0002" in err
     assert not gateway.keys
     assert_no_secret_anywhere(err)
 

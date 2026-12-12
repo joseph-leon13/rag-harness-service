@@ -1,4 +1,4 @@
-"""Class gates G1 to G4, G10 to G12 (GATEWAY-PLAN section 5): models are reached only via the seam.
+"""Class gates G1 to G4, G10 to G12 (ADR 0002): models are reached only via the seam.
 
 THIS IS A TRIPWIRE, NOT A PROOF. It catches accidents and new, unreviewed imports. The guarantee
 that the service cannot reach a model except through the Gateway is PHYSICAL: the provider keys live

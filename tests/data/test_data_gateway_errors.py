@@ -1,4 +1,4 @@
-"""describe_upstream_error: D4 kinds from hand-built exceptions; no SDK imported."""
+"""describe_upstream_error: failure kinds from hand-built exceptions; no SDK imported."""
 
 import pytest
 

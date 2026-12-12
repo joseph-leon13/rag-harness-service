@@ -51,7 +51,7 @@ REVIEWED_BODY_KEYS: dict[str, frozenset[str]] = {
     "/chat/completions": frozenset({"messages", "model", "stream", "temperature"}),
     "/embeddings": frozenset({"dimensions", "encoding_format", "input", "model"}),
 }
-# The advisory class (GATEWAY-PLAN 3.2): request-body fields that steer the Gateway with its own
+# The advisory class (ADR 0002): request-body fields that steer the Gateway with its own
 # credentials or network position. None may ever be sent, whatever the reviewed set says.
 FORBIDDEN_BODY_KEYS = frozenset({"api_base", "base_url", "api_key", "model_list", "fallbacks"})
 FORBIDDEN_BODY_PREFIXES = ("aws_", "azure_", "vertex_")

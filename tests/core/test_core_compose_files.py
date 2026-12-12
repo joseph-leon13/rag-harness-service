@@ -203,7 +203,7 @@ def test_readme_docker_commands_reference_real_files():
     assert "docker compose --profile dev up -d" in section
 
 
-# --- Gateway stack (GATEWAY-PLAN D5, gates G5 and the static halves of D5/D6) ---
+# --- Gateway stack (ADR 0002) ---
 
 GATEWAY_IMAGE = re.compile(r"ghcr\.io/berriai/litellm:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}")
 COMPOSE_TEXT = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")

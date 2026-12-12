@@ -1,5 +1,5 @@
 """The Settings defaults against the Gateway config: every alias the service calls by default exists
-in docker/litellm/config.yaml, with the `mode` of the role it is used for (GATEWAY-PLAN D2), and
+in docker/litellm/config.yaml, with the `mode` of the role it is used for (ADR 0002), and
 both shipped keys may use it.
 
 The Gateway enforces the mode per alias (`enforce_supported_endpoints`), so a default that pointed
