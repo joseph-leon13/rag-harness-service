@@ -173,6 +173,12 @@ class Settings(BaseSettings):
     ingest_job_lease_seconds: float = Field(default=300.0, ge=30, le=86_400)
     ingest_heartbeat_seconds: float = Field(default=30.0, ge=1, le=3_600)
 
+    # Ingestion retry: one longer-horizon retry layer at JOB level (a whole _ingest re-run) on top
+    # of the short-horizon per-call retry (model_max_attempts). 1 = no retry.
+    ingest_retry_max_attempts: int = Field(default=3, ge=1, le=10)
+    ingest_retry_base_seconds: float = Field(default=5.0, ge=0, le=600)
+    ingest_retry_max_seconds: float = Field(default=60.0, ge=0, le=600)
+
     @field_validator("chat_aliases_allowed", mode="before")
     @classmethod
     def _split_chat_aliases(cls, value: Any) -> Any:
@@ -343,6 +349,8 @@ class Settings(BaseSettings):
             raise ValueError(
                 "INGEST_JOB_LEASE_SECONDS must be at least 3x INGEST_HEARTBEAT_SECONDS"
             )
+        if self.ingest_retry_max_seconds < self.ingest_retry_base_seconds:
+            raise ValueError("INGEST_RETRY_MAX_SECONDS must be at least INGEST_RETRY_BASE_SECONDS")
         return self
 
 

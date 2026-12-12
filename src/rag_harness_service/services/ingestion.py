@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from rag_harness_service.core.config import Settings
@@ -34,6 +35,7 @@ from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
 from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
 from rag_harness_service.repositories.base import JobRepository, VectorRepository
 from rag_harness_service.services import document_policy
+from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +47,25 @@ def content_doc_id(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:32]
 
 
-def _public_error(exc: Exception) -> str:
+def _public_error(exc: Exception, attempts: int = 1) -> str:
     """Job errors are client-visible: only our typed errors keep their text; others are generic."""
     if isinstance(exc, ServiceError):
         kind = exc.details.get("kind")
         suffix = f" (kind={kind})" if isinstance(kind, str) and kind in KINDS else ""
-        return strip_nul(f"{exc.code}: {exc}{suffix}")[:MAX_ERROR_LENGTH]
-    return f"ingestion failed ({type(exc).__name__})"[:MAX_ERROR_LENGTH]
+        text = strip_nul(f"{exc.code}: {exc}{suffix}")[:MAX_ERROR_LENGTH]
+    else:
+        text = f"ingestion failed ({type(exc).__name__})"[:MAX_ERROR_LENGTH]
+    if attempts > 1:
+        text += f" (after {attempts} attempts)"
+    return text
+
+
+class _IngestRetryExhaustedError(Exception):
+    """Internal: `_ingest_with_retry` re-raises the real error with the attempt count attached."""
+
+    def __init__(self, *, attempts: int) -> None:
+        super().__init__("ingest retry exhausted")
+        self.attempts = attempts
 
 
 class IngestionService:
@@ -72,12 +86,14 @@ class IngestionService:
         jobs: JobRepository,
         models: ModelProvider,
         breakers: BreakerRegistry,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._vectors = vectors
         self._jobs = jobs
         self._models = models
         self._breakers = breakers
+        self._sleep = sleep if sleep is not None else asyncio.sleep
         self._tasks: set[asyncio.Task[None]] = set()
         self._jobs_by_task: dict[asyncio.Task[None], IngestJob] = {}
         self._slots = asyncio.Semaphore(settings.ingest_max_concurrent_jobs)
@@ -188,7 +204,7 @@ class IngestionService:
             with trace_scope(job.job_id):
                 async with self._slots:
                     await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
-                    chunk_count = await self._ingest(
+                    chunk_count = await self._ingest_with_retry(
                         identity, job, content, content_type, embedding_model
                     )
                     await self._jobs.update(
@@ -200,24 +216,78 @@ class IngestionService:
         except asyncio.CancelledError:
             await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
             raise
+        except _IngestRetryExhaustedError as exhausted:
+            # `__cause__` is always set (raised via `raise ... from exc`).
+            exc = exhausted.__cause__ if exhausted.__cause__ is not None else exhausted
+            self._log_failure(job, exc)
+            await self._mark_failed(job, _public_error(exc, attempts=exhausted.attempts))
         except Exception as exc:
-            if isinstance(exc, ServiceError):
-                # One line: kind and class only. The chained exception text (it can carry an
-                # upstream response) and the traceback stay at DEBUG.
-                logger.error(
-                    "ingest job %s failed (upstream kind=%s, %s)",
-                    job.job_id,
-                    describe_upstream_error(exc)["kind"],
-                    type(exc).__name__,
-                )
-                logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
-            else:
-                logger.exception(
-                    "ingest job %s failed (upstream kind=%s)",
-                    job.job_id,
-                    describe_upstream_error(exc)["kind"],
-                )
+            self._log_failure(job, exc)
             await self._mark_failed(job, _public_error(exc))
+
+    def _log_failure(self, job: IngestJob, exc: Exception) -> None:
+        if isinstance(exc, ServiceError):
+            # One line: kind and class only. The chained exception text (it can carry an
+            # upstream response) and the traceback stay at DEBUG.
+            logger.error(
+                "ingest job %s failed (upstream kind=%s, %s)",
+                job.job_id,
+                describe_upstream_error(exc)["kind"],
+                type(exc).__name__,
+            )
+            logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
+        else:
+            logger.error(
+                "ingest job %s failed (upstream kind=%s, %s)",
+                job.job_id,
+                describe_upstream_error(exc)["kind"],
+                type(exc).__name__,
+                exc_info=exc,
+            )
+
+    async def _ingest_with_retry(
+        self,
+        identity: Identity,
+        job: IngestJob,
+        content: bytes,
+        content_type: str | None,
+        embedding_model: str,
+    ) -> int:
+        """Run `_ingest` up to `ingest_retry_max_attempts` times, re-running the whole job after a
+        transient upstream failure. The slot (`self._slots`) is held across the wait on purpose: it
+        keeps the tenant's concurrency honest while the job is still active. Cancellation during the
+        sleep propagates (and `_run` marks the job failed exactly as for any other cancel)."""
+        settings = self._settings
+        max_attempts = settings.ingest_retry_max_attempts
+        attempt = 1
+        while True:
+            try:
+                return await self._ingest(identity, job, content, content_type, embedding_model)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not is_transient(exc) or attempt >= max_attempts:
+                    # Permanent error, or retries exhausted. Re-raise untouched so `_run` fails
+                    # exactly as today, but record the final attempt count via the wrapper so the
+                    # public error can carry "(after N attempts)".
+                    raise _IngestRetryExhaustedError(attempts=attempt) from exc
+                delay = retry_delay(
+                    job.job_id,
+                    attempt,
+                    settings.ingest_retry_base_seconds,
+                    settings.ingest_retry_max_seconds,
+                )
+                logger.warning(
+                    "ingest job %s transient failure (attempt %d of %d, kind=%s): "
+                    "retrying in %.2fs",
+                    job.job_id,
+                    attempt,
+                    max_attempts,
+                    describe_upstream_error(exc)["kind"],
+                    delay,
+                )
+                await self._sleep(delay)
+                attempt += 1
 
     async def _ingest(
         self,

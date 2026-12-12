@@ -161,6 +161,58 @@ def test_embedding_alias_plain_names_are_accepted(alias):
     assert build(embedding_alias=alias).embedding_alias == alias
 
 
+# ---- ingestion retry (job-level backoff layer) ------------------------------------------------
+
+
+def test_ingest_retry_defaults():
+    settings = build()
+
+    assert settings.ingest_retry_max_attempts == 3
+    assert settings.ingest_retry_base_seconds == 5.0
+    assert settings.ingest_retry_max_seconds == 60.0
+
+
+@pytest.mark.parametrize("value", [0, -1, 11, 100])
+def test_ingest_retry_max_attempts_outside_1_to_10_is_refused(value):
+    with pytest.raises(ValidationError):
+        build(ingest_retry_max_attempts=value)
+
+
+@pytest.mark.parametrize("value", [1, 10])
+def test_ingest_retry_max_attempts_at_the_bounds_is_accepted(value):
+    assert build(ingest_retry_max_attempts=value).ingest_retry_max_attempts == value
+
+
+@pytest.mark.parametrize("field", ["ingest_retry_base_seconds", "ingest_retry_max_seconds"])
+@pytest.mark.parametrize("value", [-1.0, 601.0])
+def test_ingest_retry_second_fields_outside_0_to_600_are_refused(field, value):
+    with pytest.raises(ValidationError):
+        build(**{field: value})
+
+
+def test_ingest_retry_max_seconds_must_be_at_least_base_seconds():
+    with pytest.raises(ValidationError, match="INGEST_RETRY_MAX_SECONDS"):
+        build(ingest_retry_base_seconds=10.0, ingest_retry_max_seconds=5.0)
+    assert (
+        build(
+            ingest_retry_base_seconds=10.0, ingest_retry_max_seconds=10.0
+        ).ingest_retry_max_seconds
+        == 10.0
+    )
+
+
+def test_ingest_retry_settings_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("INGEST_RETRY_MAX_ATTEMPTS", "7")
+    monkeypatch.setenv("INGEST_RETRY_BASE_SECONDS", "2.5")
+    monkeypatch.setenv("INGEST_RETRY_MAX_SECONDS", "30")
+
+    settings = build()
+
+    assert settings.ingest_retry_max_attempts == 7
+    assert settings.ingest_retry_base_seconds == 2.5
+    assert settings.ingest_retry_max_seconds == 30.0
+
+
 def test_an_alias_cannot_smuggle_a_dimension_into_the_identity():
     # without the charset rule these two specs would share one identity string
     from rag_harness_service.gateway.embeddings import EmbeddingSpec, embedding_identity

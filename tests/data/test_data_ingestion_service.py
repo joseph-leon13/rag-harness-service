@@ -333,7 +333,9 @@ async def test_open_breaker_fails_the_job_and_uses_the_embed_breaker_name():
     from rag_harness_service.core.exceptions import CircuitOpenError
 
     breakers = FakeBreakers(fail=CircuitOpenError("open"))
-    service, _, _ = build(breakers=breakers)
+    # An open breaker is transient and would otherwise re-run the whole job; this test is about
+    # the single-attempt classification and the breaker name, not the retry layer.
+    service, _, _ = build(breakers=breakers, ingest_retry_max_attempts=1)
 
     job = await submit(service)
     await service.wait_idle()

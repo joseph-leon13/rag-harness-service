@@ -204,7 +204,9 @@ async def test_the_document_endpoint_reports_the_stored_identity_so_stale_docume
 
 
 async def test_a_failed_reingest_leaves_the_old_chunks_in_place(make_rig):
-    rig, gateway = await build(make_rig)
+    # server (500) is a transient kind, so disable the job-level retry layer: this test is about
+    # the atomic replace on failure, not retry timing.
+    rig, gateway = await build(make_rig, ingest_retry_max_attempts=1)
     doc_id = await rig.seed(HIGH_CONFIDENCE_DOC)
     old = identity_of(rig)
     switch_embedding_model(rig, gateway, SWITCHES["alias"])
@@ -360,7 +362,9 @@ async def test_an_over_long_embedding_input_at_ingest_is_a_failed_job_without_up
 async def test_an_ingest_failure_records_its_kind_logs_once_and_stores_nothing(
     make_rig, caplog, outcome, kind, error_class
 ):
-    rig, gateway = await build(make_rig)
+    # The transient kinds are exactly the ones the job-level retry layer would re-run; disable it
+    # here so the test pins the single classification line and the exact one-shot error.
+    rig, gateway = await build(make_rig, ingest_retry_max_attempts=1)
     gateway.script("/embeddings", outcome)
 
     accepted = await rig.ingest(HIGH_CONFIDENCE_DOC)
