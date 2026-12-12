@@ -15,12 +15,14 @@ from rag_harness_service.core.observability import (
 
 def test_start_and_end_logged_with_duration_and_added_attrs(caplog):
     caplog.set_level(logging.INFO)
-    with log_span("retrieve", tenant="t") as attrs:
-        attrs["hits"] = 3
+    with log_span("retrieve", tenant_id="t", outcome="error") as attrs:
+        attrs["outcome"] = "completed"
     text = caplog.text
     assert "span_start name=retrieve" in text
     assert "span_end name=retrieve" in text
-    assert "duration_ms=" in text and "'hits': 3" in text and "'tenant': 't'" in text
+    assert (
+        "duration_ms=" in text and "'outcome': 'completed'" in text and "'tenant_id': 't'" in text
+    )
 
 
 def test_error_logged_and_reraised(caplog):
@@ -30,6 +32,73 @@ def test_error_logged_and_reraised(caplog):
             raise KeyError("x")
     assert "span_error name=boom exc_type=KeyError" in caplog.text
     assert "span_end" not in caplog.text
+
+
+def test_allowed_ids_pass_through_unchanged(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span(
+        "turn", tenant_id="tenant-a", thread_id="thr-1.2_3:4", origin="api", outcome="error"
+    ) as span:
+        assert span["outcome"] == "error"
+    assert "tenant-a" in caplog.text and "thr-1.2_3:4" in caplog.text
+    assert "<redacted>" not in caplog.text
+
+
+def test_question_like_string_with_spaces_is_redacted(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span("turn", tenant_id="how long does the retention policy keep") as span:
+        assert span["tenant_id"] == "<redacted>"
+    assert "how long does the retention policy keep" not in caplog.text
+    assert "<redacted>" in caplog.text
+
+
+def test_long_string_is_redacted(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span("turn", thread_id="a" * 200) as span:
+        assert span["thread_id"] == "<redacted>"
+    assert "<redacted>" in caplog.text and "a" * 200 not in caplog.text
+
+
+def test_dict_list_bytes_values_are_redacted(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span(
+        "turn",
+        tenant_id=["a", "b"],
+        thread_id={"x": "y"},
+        origin=b"raw",
+        outcome=3.14,
+    ) as span:
+        assert span["outcome"] == 3.14 and span["origin"] == "<redacted>"
+    text = caplog.text
+    assert "'a'" not in text and "['a', 'b']" not in text
+
+
+def test_unknown_key_is_renamed_and_value_redacted(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span("turn", tenant_id="tenant-a", question="secret text here") as span:
+        assert "question" not in span and "<redacted-key>" in span
+        assert span["<redacted-key>"] == "<redacted>"
+    assert "secret text here" not in caplog.text
+    assert "<redacted-key>" in caplog.text
+
+
+def test_key_added_after_start_is_checked_at_span_end(caplog):
+    caplog.set_level(logging.INFO)
+    with log_span("turn", tenant_id="tenant-a") as span:
+        span["question"] = "leaked answer text"
+    text = caplog.text
+    assert "leaked answer text" not in text
+    assert "span_end" in text and "<redacted>" in text
+
+
+def test_warning_names_the_key_but_never_the_value(caplog):
+    caplog.set_level(logging.WARNING)
+    with log_span("turn", tenant_id="unique secret value here"):
+        pass
+    for record in caplog.records:
+        if "span attribute rejected" in record.getMessage():
+            assert "tenant_id" in record.getMessage()
+            assert "unique secret value here" not in record.getMessage()
 
 
 def test_base_exception_reraised(caplog):

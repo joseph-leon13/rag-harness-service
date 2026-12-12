@@ -25,8 +25,9 @@ EXAMPLE_PATH = LITELLM_DIR / "config.bedrock.example.yaml"
 KEYS_PATH = LITELLM_DIR / "keys.yaml"
 COMPOSE_PATH = ROOT / "docker-compose.yml"
 
-# Embedding aliases are FROZEN once released (ADR 0002): repointing one silently mixes vector spaces under
-# one stored identity. A new embedding model is a new alias, a re-ingest and a new row here.
+# Embedding aliases are FROZEN once released (ADR 0002): repointing one silently mixes vector
+# spaces under one stored identity. A new embedding model is a new alias, a re-ingest and a
+# new row here.
 FROZEN_EMBEDDING_ALIASES = {
     "embed": "a39069eebdd55dc423a0699feaba71435cf48dbb4a82546f69c82a890b870002",
 }
