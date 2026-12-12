@@ -1,0 +1,124 @@
+# action versions are tags, not commit SHAs; pin to SHAs before relying on this for anything sensitive
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run lint-imports
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      # The live Gateway smoke tests are marker-gated and skip themselves; -m gateway is not needed.
+      - run: uv run pytest -m "not postgres" -q
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Throwaway, CI-only values. The database lives only on this runner's loopback and is torn
+      # down with the job. The roles/passwords must exist before the tests connect; they are
+      # recreated from scratch on every run and are never a real secret.
+      PG_SUPERUSER_PASSWORD: ci-throwaway-postgres
+      PG_OWNER_PASSWORD: ci-throwaway-postgres
+      PG_APP_PASSWORD: ci-throwaway-postgres
+      # tests/pgtest.py reads these with prefix RAG_TEST_ (and .env.test is the local channel);
+      # localhost passes assert_safe_test_url's LOCAL_HOSTS check and rag_test ends in _test.
+      RAG_TEST_DATABASE_URL: postgresql://rag_app:ci-throwaway-postgres@localhost:5432/rag_test
+      RAG_TEST_ADMIN_DATABASE_URL: postgresql://rag_owner:ci-throwaway-postgres@localhost:5432/rag_test
+    services:
+      db:
+        # Same pinned image (tag + multi-arch digest) as docker-compose.yml `db`, which includes
+        # pgvector. Resolved 2026-12-04.
+        image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          POSTGRES_PASSWORD: ci-throwaway-postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      # The tests do NOT run rag-migrate themselves for the session migration: tests/conftest.py's
+      # pg_migrated fixture calls migrate(admin_url) directly. This step only bootstraps what that
+      # migrator's preflight expects to already exist: the vector extension (trusted in this image),
+      # the rag_runtime group role, the rag_owner/rag_app login roles, and the rag_test database
+      # owned by rag_owner. Postgres tests migrate and truncate the schema themselves.
+      - name: Bootstrap roles and test database
+        run: |
+          uv run python - <<'PY'
+          import os
+          import time
+
+          import psycopg
+
+          superuser = os.environ["PG_SUPERUSER_PASSWORD"]
+          owner = os.environ["PG_OWNER_PASSWORD"]
+          app = os.environ["PG_APP_PASSWORD"]
+
+          # Poll until the service container is accepting connections (health check is not awaited).
+          conn = None
+          for _ in range(30):
+              try:
+                  conn = psycopg.connect(
+                      f"host=localhost port=5432 dbname=postgres user=postgres password={superuser}",
+                      autocommit=True,
+                  )
+                  break
+              except psycopg.OperationalError:
+                  time.sleep(1)
+          if conn is None:
+              raise SystemExit("postgres service container never became ready")
+
+          with conn:
+              # CREATE ROLE/CREATE DATABASE cannot run in a transaction; autocommit handles that.
+              conn.execute("CREATE ROLE rag_runtime NOLOGIN")
+              conn.execute(f"CREATE ROLE rag_owner LOGIN PASSWORD '{owner}'")
+              conn.execute(f"CREATE ROLE rag_app LOGIN PASSWORD '{app}'")
+              conn.execute("GRANT rag_runtime TO rag_app")
+              # rag_owner owns rag_test so it can CREATE SCHEMA rag/langgraph during migration.
+              conn.execute("CREATE DATABASE rag_test OWNER rag_owner")
+
+          with psycopg.connect(
+              f"host=localhost port=5432 dbname=rag_test user=postgres password={superuser}",
+              autocommit=True,
+          ) as conn:
+              conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+          PY
+      - run: uv run pytest -m postgres -q

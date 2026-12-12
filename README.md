@@ -133,6 +133,14 @@ The default test run uses fake chat models and deterministic hashing embeddings:
 model provider, no Gateway (the marker-gated live Gateway smoke tests are skipped; see "Testing the
 gateway").
 
+### Continuous integration
+
+`.github/workflows/ci.yml` runs three jobs on push to `main` and on pull requests: `lint`
+(`ruff format --check`, `ruff check`, `lint-imports`), `unit` (`pytest -m "not postgres"`), and
+`postgres`. The postgres job starts a service container from the same pinned pgvector image as
+`docker-compose.yml`, bootstraps the throwaway roles and `rag_test` database, then runs the
+Postgres-marked tests; the migration step is done by the tests themselves.
+
 ## Run with Docker
 
 Prerequisites: Docker with Compose v2.24 or newer (`env_file` with `required: false`), and `uv`.
