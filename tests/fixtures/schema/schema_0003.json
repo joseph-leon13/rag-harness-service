@@ -87,6 +87,24 @@
   },
   "rag": {
     "functions": {
+      "claim_stale_ingest_jobs(p_lease_seconds double precision, p_max_recoveries integer, p_limit integer)": {
+        "acl": [
+          "rag_owner:EXECUTE",
+          "rag_runtime:EXECUTE"
+        ],
+        "config": [
+          "search_path=pg_catalog, pg_temp"
+        ],
+        "language": "plpgsql",
+        "leakproof": false,
+        "owner": "rag_owner",
+        "parallel": "u",
+        "result": "TABLE(tenant_id text, job_id text)",
+        "security_definer": true,
+        "source": "\nDECLARE\n  v_lease double precision;\n  v_max integer;\n  v_limit integer;\nBEGIN\n  -- NULL and NaN fall back to the floor too (greatest() ignores NULL; NaN would sort above 30).\n  v_lease := greatest(coalesce(nullif(p_lease_seconds, 'NaN'::double precision), 30), 30);\n  v_max := least(greatest(coalesce(p_max_recoveries, 1), 1), 10);\n  v_limit := least(greatest(coalesce(p_limit, 1), 1), 100);\n  RETURN QUERY\n  WITH keys AS (\n    SELECT j.tenant_id AS t, j.job_id AS i\n      FROM rag.ingest_jobs j\n      JOIN rag.ingest_uploads u ON (u.tenant_id, u.job_id) = (j.tenant_id, j.job_id)\n     WHERE j.status IN ('queued','running')\n       AND j.lease_at <= pg_catalog.now() - pg_catalog.make_interval(secs => v_lease)\n       AND u.recovery_count < v_max\n     ORDER BY j.lease_at\n     LIMIT v_limit\n       FOR UPDATE OF j SKIP LOCKED\n  ),\n  claimed AS (\n    UPDATE rag.ingest_jobs j\n       SET status = 'queued',\n           error = NULL,\n           updated_at = pg_catalog.now(),\n           lease_at = pg_catalog.now()\n      FROM keys k\n     WHERE j.tenant_id = k.t AND j.job_id = k.i\n    RETURNING k.t, k.i\n  ),\n  bumped AS (\n    UPDATE rag.ingest_uploads u\n       SET recovery_count = recovery_count + 1\n      FROM claimed c\n     WHERE u.tenant_id = c.t AND u.job_id = c.i\n    RETURNING c.t, c.i\n  )\n  SELECT c.t, c.i FROM bumped c ORDER BY c.i;\nEND ",
+        "strict": false,
+        "volatility": "v"
+      },
       "fail_stale_ingest_jobs(p_lease_seconds double precision)": {
         "acl": [
           "rag_owner:EXECUTE",
@@ -101,7 +119,7 @@
         "parallel": "u",
         "result": "integer",
         "security_definer": true,
-        "source": "\nDECLARE\n  n integer;\n  v_lease double precision;\nBEGIN\n  -- NULL and NaN fall back to the floor too (greatest() ignores NULL; NaN would sort above 30).\n  v_lease := greatest(coalesce(nullif(p_lease_seconds, 'NaN'::double precision), 30), 30);\n  UPDATE rag.ingest_jobs\n     SET status = 'failed',\n         error = 'INGEST_INTERRUPTED: the service stopped before this job finished; submit the document again',\n         updated_at = pg_catalog.now(),\n         lease_at = pg_catalog.now()\n   WHERE status IN ('queued','running')\n     AND lease_at <= pg_catalog.now() - pg_catalog.make_interval(secs => v_lease);\n  GET DIAGNOSTICS n = ROW_COUNT;\n  RETURN n;\nEND ",
+        "source": "\nDECLARE\n  n integer;\n  v_lease double precision;\nBEGIN\n  -- NULL and NaN fall back to the floor too (greatest() ignores NULL; NaN would sort above 30).\n  v_lease := greatest(coalesce(nullif(p_lease_seconds, 'NaN'::double precision), 30), 30);\n  UPDATE rag.ingest_jobs\n     SET status = 'failed',\n         error = 'INGEST_INTERRUPTED: the service stopped before this job finished; submit the document again',\n         updated_at = pg_catalog.now(),\n         lease_at = pg_catalog.now()\n   WHERE status IN ('queued','running')\n     AND lease_at <= pg_catalog.now() - pg_catalog.make_interval(secs => v_lease);\n  GET DIAGNOSTICS n = ROW_COUNT;\n  DELETE FROM rag.ingest_uploads u\n   USING rag.ingest_jobs j\n   WHERE j.tenant_id = u.tenant_id\n     AND j.job_id = u.job_id\n     AND j.status IN ('failed','completed');\n  RETURN n;\nEND ",
         "strict": false,
         "volatility": "v"
       }
@@ -1238,6 +1256,176 @@
           },
           "ingest_jobs_pkey": {
             "definition": "CREATE UNIQUE INDEX ingest_jobs_pkey ON rag.ingest_jobs USING btree (tenant_id, job_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "ingest_uploads": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "job_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "content",
+            "not_null": true,
+            "position": 3,
+            "type": "bytea"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "content_type",
+            "not_null": false,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "content_sha256",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "submitter_clearance",
+            "not_null": true,
+            "position": 6,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "submitter_roles",
+            "not_null": true,
+            "position": 7,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "recovery_count",
+            "not_null": true,
+            "position": 8,
+            "type": "integer"
+          },
+          {
+            "collation": null,
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "not_null": true,
+            "position": 9,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "constraints": {
+          "ingest_uploads_clearance_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (submitter_clearance = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_uploads_job_fkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, job_id) REFERENCES rag.ingest_jobs(tenant_id, job_id) ON DELETE CASCADE",
+            "type": "f",
+            "validated": true
+          },
+          "ingest_uploads_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, job_id)",
+            "type": "p",
+            "validated": true
+          },
+          "ingest_uploads_recovery_count_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (recovery_count >= 0)",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_uploads_sha256_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (content_sha256 ~ '^[0-9a-f]{64}$'::text)",
+            "type": "c",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "ingest_uploads_pkey": {
+            "definition": "CREATE UNIQUE INDEX ingest_uploads_pkey ON rag.ingest_uploads USING btree (tenant_id, job_id)",
             "primary": true,
             "unique": true,
             "valid": true

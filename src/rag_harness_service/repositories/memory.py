@@ -28,12 +28,14 @@ from rag_harness_service.models.domain import (
     LexicalTerm,
     ParentBlock,
     SearchHit,
+    StoredUpload,
     TraceRecord,
 )
 from rag_harness_service.repositories import memory_lexical
 from rag_harness_service.repositories.base import (
     INGEST_INTERRUPTED_ERROR,
     MIN_STALE_LEASE_SECONDS,
+    BlobStore,
     Bm25Params,
     DocumentGuard,
     EvalDatasetRepository,
@@ -392,15 +394,61 @@ def _without_postings(hit: SearchHit) -> SearchHit:
     return dataclasses.replace(hit, chunk=dataclasses.replace(chunk, terms={}, identifiers=()))
 
 
+class InMemoryBlobStore(BlobStore):
+    """dict[(tenant_id, job_id)] -> StoredUpload. The job repository shares one instance so its
+    claim and sweep can read/bump recovery counts and delete terminal uploads through methods,
+    never by reaching into the private dict."""
+
+    def __init__(self) -> None:
+        self._store: dict[tuple[str, str], StoredUpload] = {}
+        self._lock = asyncio.Lock()
+
+    async def put(self, upload: StoredUpload) -> None:
+        async with self._lock:
+            key = (upload.tenant_id, upload.job_id)
+            if key in self._store:
+                raise ValueError(f"upload already exists: {upload.job_id}")
+            self._store[key] = upload
+
+    async def get(self, tenant_id: str, job_id: str) -> StoredUpload | None:
+        async with self._lock:
+            return self._store.get((tenant_id, job_id))
+
+    async def delete(self, tenant_id: str, job_id: str) -> bool:
+        async with self._lock:
+            return self._store.pop((tenant_id, job_id), None) is not None
+
+    async def recovery_count(self, tenant_id: str, job_id: str) -> int | None:
+        """The upload's recovery_count, or None when there is no upload. Used by claim_stale."""
+        async with self._lock:
+            upload = self._store.get((tenant_id, job_id))
+            return None if upload is None else upload.recovery_count
+
+    async def bump_recovery_count(self, tenant_id: str, job_id: str) -> None:
+        """Increment the upload's recovery_count (the upload must exist). Used by claim_stale."""
+        async with self._lock:
+            key = (tenant_id, job_id)
+            self._store[key] = dataclasses.replace(
+                self._store[key], recovery_count=self._store[key].recovery_count + 1
+            )
+
+
 class InMemoryJobRepository(JobRepository):
     """Leases live in a private map (the lease is not part of IngestJob). The clock is injectable
-    so lease tests need not sleep."""
+    so lease tests need not sleep. When `uploads` is set, claim_stale considers only jobs that have
+    a stored upload, and fail_stale deletes the upload of every terminal job."""
 
-    def __init__(self, *, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        uploads: InMemoryBlobStore | None = None,
+    ) -> None:
         self._jobs: dict[tuple[str, str], IngestJob] = {}
         self._leases: dict[tuple[str, str], datetime] = {}
         self._lock = asyncio.Lock()
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._uploads = uploads
 
     async def create(self, job: IngestJob, *, max_active_per_tenant: int | None = None) -> None:
         async with self._lock:
@@ -485,7 +533,54 @@ class InMemoryJobRepository(JobRepository):
                         job, status=JobStatus.FAILED, error=INGEST_INTERRUPTED_ERROR, updated_at=now
                     )
                     failed += 1
+            if self._uploads is not None:
+                # Delete the upload of every terminal job, matching the SQL sweep's backstop.
+                for (tenant_id, job_id), job in self._jobs.items():
+                    if job.status in (JobStatus.FAILED, JobStatus.COMPLETED):
+                        await self._uploads.delete(tenant_id, job_id)
             return failed
+
+    async def claim_stale(
+        self, *, lease_seconds: float, max_recoveries: int, limit: int
+    ) -> list[tuple[str, str]]:
+        async with self._lock:
+            now = self._clock()
+            # `>=` (not max) so NaN, like 0 and negatives, falls back to the floor
+            lease = (
+                lease_seconds
+                if lease_seconds >= MIN_STALE_LEASE_SECONDS
+                else MIN_STALE_LEASE_SECONDS
+            )
+            max_rec = min(max(max_recoveries, 1), 10)
+            v_limit = min(max(limit, 1), 100)
+            cutoff = now - timedelta(seconds=lease)
+            # Stale candidates, oldest lease first, that HAVE an upload below the recovery cap.
+            candidates = [
+                key
+                for key, job in self._jobs.items()
+                if job.status in ACTIVE_JOB_STATUSES and self._leases[key] <= cutoff
+            ]
+            candidates.sort(key=lambda key: self._leases[key])
+            claimed: list[tuple[str, str]] = []
+            for key in candidates:
+                if len(claimed) >= v_limit:
+                    break
+                if self._uploads is None:
+                    continue
+                recovery = await self._uploads.recovery_count(*key)
+                if recovery is None or recovery >= max_rec:
+                    continue  # no upload, or the job has exhausted its recoveries
+                tenant_id, job_id = key
+                self._jobs[key] = dataclasses.replace(
+                    self._jobs[key],
+                    status=JobStatus.QUEUED,
+                    error=None,
+                    updated_at=now,
+                )
+                self._leases[key] = now
+                await self._uploads.bump_recovery_count(tenant_id, job_id)
+                claimed.append(key)
+            return claimed
 
 
 class InMemoryTraceRepository(TraceRepository):

@@ -170,7 +170,7 @@ exits 1 if anything is pending) applies the Alembic revisions in
 `src/rag_harness_service/migrations/versions/` and then the LangGraph checkpointer tables as the
 owner role, under an advisory lock, one transaction per revision. Revisions are hand-written,
 frozen and forward-only (a downgrade raises); a committed catalog snapshot
-(`tests/fixtures/schema/schema_0002.json`) pins what revisions `0001` and `0002` must build. It
+(`tests/fixtures/schema/schema_0003.json`) pins what the revisions up to `0003` must build. It
 refuses a database it cannot classify: tables without a revision record or a revision this build
 does not know. A database left by the earlier numbered-SQL runner (ledger `rag.schema_migrations`)
 is adopted once, in place, and the report line says so: the ledger must hold exactly the known

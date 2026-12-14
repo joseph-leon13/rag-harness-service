@@ -149,9 +149,23 @@ class PostgresJobRepository(JobRepository):
         return refreshed
 
     async def fail_stale(self, *, lease_seconds: float) -> int:
-        # The function (migration 0002) floors the lease and writes the fixed error text itself.
+        # The function (migration 0003) floors the lease, writes the fixed error text and deletes
+        # the upload of every terminal job itself.
         async with self._db.global_tx() as cur:
             await cur.execute(
                 "SELECT rag.fail_stale_ingest_jobs(%s::double precision) AS n", (lease_seconds,)
             )
             return (await cur.fetchone())["n"]
+
+    async def claim_stale(
+        self, *, lease_seconds: float, max_recoveries: int, limit: int
+    ) -> list[tuple[str, str]]:
+        # The function (migration 0003) floors the lease and clamps the recoveries/limit itself.
+        async with self._db.global_tx() as cur:
+            await cur.execute(
+                "SELECT tenant_id, job_id FROM rag.claim_stale_ingest_jobs("
+                "%s::double precision, %s::integer, %s::integer)",
+                (lease_seconds, max_recoveries, limit),
+            )
+            rows = await cur.fetchall()
+        return [(row["tenant_id"], row["job_id"]) for row in rows]

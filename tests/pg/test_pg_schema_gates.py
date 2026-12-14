@@ -18,6 +18,7 @@ TENANT_TABLES = {
     "documents",
     "chunks",
     "ingest_jobs",
+    "ingest_uploads",
     "traces",
     "feedback",
     "eval_examples",

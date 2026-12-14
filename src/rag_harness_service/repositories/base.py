@@ -23,6 +23,7 @@ from rag_harness_service.models.domain import (
     LexicalTerm,
     ParentBlock,
     SearchHit,
+    StoredUpload,
     TraceRecord,
 )
 
@@ -239,7 +240,37 @@ class JobRepository(NulRejectingRepository, ABC):
     async def fail_stale(self, *, lease_seconds: float) -> int:
         """CROSS-TENANT maintenance: every queued/running job whose lease is at least
         max(lease_seconds, MIN_STALE_LEASE_SECONDS) old becomes failed with the fixed
-        INGEST_INTERRUPTED_ERROR text. Returns the number failed. Never request-reachable."""
+        INGEST_INTERRUPTED_ERROR text, and the upload of every job that is (or just became) in a
+        terminal state is deleted. Returns the number failed. Never request-reachable."""
+
+    @abstractmethod
+    async def claim_stale(
+        self, *, lease_seconds: float, max_recoveries: int, limit: int
+    ) -> list[tuple[str, str]]:
+        """CROSS-TENANT maintenance: return the (tenant_id, job_id) keys of stale queued/running
+        jobs that HAVE a stored upload whose recovery_count is below the clamped maximum, so a
+        restarted service can resume them. Returns only keys, never content. Never
+        request-reachable. The lease and the clamps match the D5 design: the lease is floored at
+        MIN_STALE_LEASE_SECONDS (NULL/NaN included), max_recoveries is clamped to [1, 10] and limit
+        to [1, 100]. Claiming sets the job queued with error None, refreshes its lease, and
+        increments the upload's recovery_count."""
+
+
+class BlobStore(NulRejectingRepository, ABC):
+    """The stored upload bytes, one row per queued/running job, scoped by tenant (RLS on Postgres).
+    NUL in content_type or submitter_roles is refused exactly like every other repository."""
+
+    @abstractmethod
+    async def put(self, upload: StoredUpload) -> None:
+        """Store the upload. ValueError if (tenant_id, job_id) already has one. The matching job
+        row must already exist (Postgres enforces it via the foreign key)."""
+
+    @abstractmethod
+    async def get(self, tenant_id: str, job_id: str) -> StoredUpload | None: ...
+
+    @abstractmethod
+    async def delete(self, tenant_id: str, job_id: str) -> bool:
+        """Remove the upload; True when a row was removed, False when none matched."""
 
 
 class TraceRepository(NulRejectingRepository, ABC):

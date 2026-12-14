@@ -116,6 +116,34 @@ ingest_jobs = sa.Table(
     ),
 )
 
+ingest_uploads = sa.Table(
+    "ingest_uploads",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("job_id", sa.Text(), nullable=False),
+    sa.Column("content", postgresql.BYTEA(), nullable=False),
+    sa.Column("content_type", sa.Text(), nullable=True),
+    sa.Column("content_sha256", sa.Text(), nullable=False),
+    sa.Column("submitter_clearance", sa.Text(), nullable=False),
+    sa.Column("submitter_roles", postgresql.ARRAY(sa.Text()), nullable=False),
+    sa.Column("recovery_count", sa.Integer(), nullable=False, server_default=sa.text("0")),
+    sa.Column(
+        "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+    ),
+    sa.PrimaryKeyConstraint("tenant_id", "job_id", name="ingest_uploads_pkey"),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "job_id"],
+        ["rag.ingest_jobs.tenant_id", "rag.ingest_jobs.job_id"],
+        name="ingest_uploads_job_fkey",
+        ondelete="CASCADE",
+    ),
+    sa.CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="ingest_uploads_sha256_check"),
+    sa.CheckConstraint(
+        f"submitter_clearance IN {CLASSIFICATIONS}", name="ingest_uploads_clearance_check"
+    ),
+    sa.CheckConstraint("recovery_count >= 0", name="ingest_uploads_recovery_count_check"),
+)
+
 traces = sa.Table(
     "traces",
     metadata,

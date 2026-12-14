@@ -1,9 +1,10 @@
 """E2: a fresh database built through the migrator equals the committed golden in full.
 
-The golden (tests/fixtures/schema/schema_0002.json) was first proven equal to what the former
-numbered-SQL runner produced. It is the permanent pin on who may do what (RLS, policies, grants,
-the SECURITY DEFINER sweep): editing revision 0001 or 0002 changes a name, a default, a policy or
-the stored function body and fails here. It includes schema `langgraph` (the checkpointer's tables
+The golden (tests/fixtures/schema/schema_0003.json) was first proven equal to what the former
+numbered-SQL runner produced, then extended for each later revision. It is the permanent pin on
+who may do what (RLS, policies, grants, the SECURITY DEFINER functions): editing any revision
+changes a name, a default, a policy or a stored function body and fails here. It includes schema
+`langgraph` (the checkpointer's tables
 and the migrator's grants on them). Ledger relations are excluded from the snapshot by name; the
 grant on rag.alembic_version is asserted in test_pg_migrations.py.
 Destructive: each test drops schemas rag and langgraph (pg_rebuilt restores them afterwards).
@@ -30,7 +31,7 @@ from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
 
-GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0002.json"
+GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0003.json"
 FUNCTION = "fail_stale_ingest_jobs"
 
 
@@ -52,14 +53,14 @@ def test_golden_was_taken_on_this_server_major(pg_migrated: PgUrls) -> None:
     major = take_snapshot(pg_migrated.admin)["server_major"]
     assert major == load_golden()["server_major"], (
         "the golden was taken on another PostgreSQL major: regenerate it from an Alembic build "
-        "at 0002 and review the diff by hand"
+        "at 0003 and review the diff by hand"
     )
 
 
 def test_a_fresh_database_built_by_the_migrator_equals_the_golden_in_full(  # E2
     pg_rebuilt: PgUrls,
 ) -> None:
-    migrate(pg_rebuilt.admin, target="0002")
+    migrate(pg_rebuilt.admin, target="0003")
 
     assert_equal("fresh build vs golden", load_golden(), take_snapshot(pg_rebuilt.admin))
 
@@ -96,30 +97,34 @@ def test_concurrent_first_runs_apply_each_revision_once_and_end_at_the_golden(  
 
     def run() -> MigrationReport:
         barrier.wait(timeout=30)
-        return migrate(pg_rebuilt.admin, target="0002")
+        return migrate(pg_rebuilt.admin, target="0003")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(run), pool.submit(run)]
         reports = [future.result(timeout=120) for future in futures]
 
-    assert sorted(report.applied for report in reports) == [(), (1, 2)]
+    assert sorted(report.applied for report in reports) == [(), (1, 2, 3)]
     assert_equal("after two concurrent runs", load_golden(), take_snapshot(pg_rebuilt.admin))
 
 
 def test_alembic_records_the_head_revision_in_the_rag_schema(pg_rebuilt: PgUrls) -> None:
-    migrate(pg_rebuilt.admin, target="0002")
+    migrate(pg_rebuilt.admin, target="0003")
     with psycopg.connect(pg_rebuilt.admin) as conn:
         rows = conn.execute("SELECT version_num FROM rag.alembic_version").fetchall()
-    assert rows == [("0002",)]
+    assert rows == [("0003",)]
 
 
 def test_stopping_at_0001_is_detected_as_different_from_the_golden(pg_rebuilt: PgUrls) -> None:
-    """The comparison can fail: 0001 alone still has the old two-argument sweep function."""
+    """The comparison can fail: 0001 alone still has the old two-argument sweep function and none
+    of the durable-upload table or claim function."""
     migrate(pg_rebuilt.admin, target="0001")
     lines = diff_snapshots(load_golden()["rag"], take_snapshot(pg_rebuilt.admin)["rag"])
-    assert lines, "0001 and 0002 produced the same schema: the golden cannot see the hardening"
-    assert all(line.startswith("functions.") for line in lines), lines
+    assert lines, "0001 and 0003 produced the same schema: the golden cannot see the hardening"
+    # Only the functions and the 0003 table may differ: anything else means 0001 changed.
+    allowed = ("functions.", "relations.ingest_uploads")
+    assert all(line.startswith(allowed) for line in lines), lines
     assert any(FUNCTION in line for line in lines)
+    assert any("claim_stale_ingest_jobs" in line for line in lines)
 
 
 def test_downgrade_is_refused_and_leaves_the_database_untouched(pg_rebuilt: PgUrls) -> None:
@@ -178,6 +183,7 @@ def test_golden_pins_the_security_decisions() -> None:
         "documents",
         "chunks",
         "ingest_jobs",
+        "ingest_uploads",
         "traces",
         "feedback",
         "eval_examples",
@@ -186,12 +192,15 @@ def test_golden_pins_the_security_decisions() -> None:
     for name, relation in rag["relations"].items():
         if relation["kind"] != "r":
             continue
-        assert relation["force_rls"] is False  # ENABLE only: the definer sweep depends on it
+        assert relation["force_rls"] is False  # ENABLE only: the definer functions depend on it
         assert relation["rls"] is (name in tenant_tables)
-    (function,) = rag["functions"].values()
-    assert function["security_definer"] is True
-    assert function["config"] == ["search_path=pg_catalog, pg_temp"]
-    assert function["acl"] == ["rag_owner:EXECUTE", "rag_runtime:EXECUTE"]  # PUBLIC revoked
+    # Exactly two SECURITY DEFINER functions (the sweep and the claim), each with the same shape.
+    names = sorted(key.split("(")[0] for key in rag["functions"])
+    assert names == ["claim_stale_ingest_jobs", "fail_stale_ingest_jobs"], names
+    for function in rag["functions"].values():
+        assert function["security_definer"] is True
+        assert function["config"] == ["search_path=pg_catalog, pg_temp"]
+        assert function["acl"] == ["rag_owner:EXECUTE", "rag_runtime:EXECUTE"]  # PUBLIC revoked
 
 
 # --- env.py error branches (no database) ---

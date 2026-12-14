@@ -151,6 +151,24 @@ class IngestJob:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredUpload:
+    """The raw bytes of an accepted upload plus a submitter snapshot (migration 0003).
+
+    The snapshot (clearance, roles) rebuilds the submit Identity for a resumed job, since a resumed
+    job has no request. recovery_count tracks how many times a restarted service has claimed this
+    job to resume it."""
+
+    tenant_id: str
+    job_id: str
+    content: bytes
+    content_type: str | None
+    content_sha256: str
+    submitter_clearance: Classification
+    submitter_roles: frozenset[str]
+    recovery_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class TraceRecord:
     trace_id: str
     tenant_id: str
