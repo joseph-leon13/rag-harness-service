@@ -30,6 +30,7 @@ REVISION_ID = re.compile(r"\d{4}")
 FROZEN = {
     "0001": "c68404bd46cf22224687c101a43e59e6423d60aae9b0e1ee9a309fc2080b84a9",
     "0002": "8e0cfb45a2e06a2d4a86f10fbdde69229e7525b933d4be97fd66ff1ca94334d2",
+    "0003": "11af63112f08699a0ad3013be7ebe8922912f504e935dc67eccbb931309121a9",
 }
 
 

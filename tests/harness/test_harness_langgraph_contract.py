@@ -1,7 +1,7 @@
 """Canary: the LangGraph facts the harness relies on, checked on the INSTALLED version.
 
 Needs no upstream slice code: tiny throw-away graphs only. If one of these fails after a
-langgraph upgrade, the harness design assumptions (BUILD-PLAN section 0) changed.
+langgraph upgrade, the harness design assumptions changed.
 """
 
 import operator
