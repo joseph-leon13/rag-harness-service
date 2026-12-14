@@ -250,9 +250,9 @@ class JobRepository(NulRejectingRepository, ABC):
         """CROSS-TENANT maintenance: return the (tenant_id, job_id) keys of stale queued/running
         jobs that HAVE a stored upload whose recovery_count is below the clamped maximum, so a
         restarted service can resume them. Returns only keys, never content. Never
-        request-reachable. The lease and the clamps match the D5 design: the lease is floored at
-        MIN_STALE_LEASE_SECONDS (NULL/NaN included), max_recoveries is clamped to [1, 10] and limit
-        to [1, 100]. Claiming sets the job queued with error None, refreshes its lease, and
+        request-reachable. The lease is floored at MIN_STALE_LEASE_SECONDS (NULL/NaN included),
+        max_recoveries is clamped to [1, 10] and limit to [1, 100]. Claiming sets the job queued
+        with error None, refreshes its lease, and
         increments the upload's recovery_count."""
 
 

@@ -9,7 +9,11 @@ from langchain_core.embeddings import Embeddings
 from rag_harness_service.core.exceptions import CircuitOpenError, IngestionError, UpstreamModelError
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import JobStatus
-from rag_harness_service.repositories.memory import InMemoryJobRepository, InMemoryVectorRepository
+from rag_harness_service.repositories.memory import (
+    InMemoryBlobStore,
+    InMemoryJobRepository,
+    InMemoryVectorRepository,
+)
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
@@ -100,6 +104,7 @@ def _build(embeddings: Embeddings | None = None, *, sleep=None, **settings_overr
         settings=settings,
         vectors=vectors,
         jobs=jobs,
+        blobs=InMemoryBlobStore(),
         models=FakeModelProvider(embeddings=embeddings or HashingEmbeddings()),
         breakers=FakeBreakers(),
         sleep=sleep,
@@ -270,10 +275,10 @@ async def test_max_attempts_one_does_not_retry():
     assert sleep.delays == []
 
 
-async def test_cancel_during_the_sleep_marks_the_job_failed():
+async def test_cancel_during_the_sleep_leaves_the_job_for_recovery():
     embeddings = ScriptedEmbeddings("timeout", failures=100)
     sleep = BlockingSleep()
-    service, _, _ = _build(embeddings, sleep=sleep, ingest_retry_max_attempts=3)
+    service, jobs, _ = _build(embeddings, sleep=sleep, ingest_retry_max_attempts=3)
 
     job = await _submit(service)
     # Wait until the retry sleep is actually running, then cancel the task mid-wait.
@@ -282,9 +287,9 @@ async def test_cancel_during_the_sleep_marks_the_job_failed():
     task.cancel()
 
     await service.wait_idle()
-    failed = await service.get_job(ALICE, job.job_id)
-    assert failed.status is JobStatus.FAILED
-    assert "cancelled" in failed.error.lower()
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status in (JobStatus.QUEUED, JobStatus.RUNNING)
+    assert left.error is None
 
 
 async def test_retry_log_line_never_carries_exception_text(caplog):

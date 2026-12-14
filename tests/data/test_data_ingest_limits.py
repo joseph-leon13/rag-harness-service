@@ -117,7 +117,7 @@ async def test_concurrency_cap_keeps_the_third_job_queued_while_two_hold_the_slo
     assert [await _status(jobs, j) for j in (one, two, three)] == [JobStatus.COMPLETED] * 3
 
 
-async def test_cancelling_a_job_waiting_for_a_slot_marks_it_failed():
+async def test_cancelling_a_job_waiting_for_a_slot_leaves_it_for_recovery():
     embeddings = SlotGatedEmbeddings()
     service, jobs, _ = build(
         embeddings, ingest_max_concurrent_jobs=1, ingest_max_active_jobs_per_tenant=10
@@ -134,5 +134,10 @@ async def test_cancelling_a_job_waiting_for_a_slot_marks_it_failed():
     embeddings.release.set()
     await service.aclose()
 
-    assert await _status(jobs, waiting) is JobStatus.FAILED
-    assert await _status(jobs, running) in (JobStatus.FAILED, JobStatus.COMPLETED)
+    # Shutdown no longer fails jobs: the waiting job is left queued/running for recovery.
+    assert await _status(jobs, waiting) in (JobStatus.QUEUED, JobStatus.RUNNING)
+    assert await _status(jobs, running) in (
+        JobStatus.QUEUED,
+        JobStatus.RUNNING,
+        JobStatus.COMPLETED,
+    )

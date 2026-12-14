@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from rag_harness_service.core.config import Settings
@@ -15,6 +15,7 @@ from rag_harness_service.core.exceptions import (
     JobNotFoundError,
     PayloadTooLargeError,
     ServiceError,
+    ServiceUnavailableError,
 )
 from rag_harness_service.core.observability import trace_scope
 from rag_harness_service.core.resilience import BreakerRegistry
@@ -29,17 +30,30 @@ from rag_harness_service.models.domain import (
     DocumentInfo,
     IngestJob,
     JobStatus,
+    StoredUpload,
 )
 from rag_harness_service.pipelines.ingestion.chunking import chunk_text
 from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
 from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
-from rag_harness_service.repositories.base import JobRepository, VectorRepository
+from rag_harness_service.repositories.base import BlobStore, JobRepository, VectorRepository
 from rag_harness_service.services import document_policy
 from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
 
 logger = logging.getLogger(__name__)
 
 MAX_ERROR_LENGTH = 500
+
+# Fixed public error texts for durable-upload failure paths. They never carry content or the
+# upload, and are the only way these two conditions reach a job row (and, eventually, a client).
+INGEST_UPLOAD_STORE_FAILED_ERROR = (
+    "INGEST_UPLOAD_NOT_STORED: the upload could not be stored; submit the document again"
+)
+INGEST_UPLOAD_MISSING_ERROR = (
+    "INGEST_UPLOAD_MISSING: the stored upload is gone; submit the document again"
+)
+INGEST_UPLOAD_CORRUPT_ERROR = (
+    "INGEST_UPLOAD_CORRUPT: the stored upload failed its integrity check; submit the document again"
+)
 
 
 def content_doc_id(content: bytes) -> str:
@@ -84,6 +98,7 @@ class IngestionService:
         settings: Settings,
         vectors: VectorRepository,
         jobs: JobRepository,
+        blobs: BlobStore,
         models: ModelProvider,
         breakers: BreakerRegistry,
         sleep: Callable[[float], Awaitable[None]] | None = None,
@@ -91,6 +106,7 @@ class IngestionService:
         self._settings = settings
         self._vectors = vectors
         self._jobs = jobs
+        self._blobs = blobs
         self._models = models
         self._breakers = breakers
         self._sleep = sleep if sleep is not None else asyncio.sleep
@@ -147,6 +163,40 @@ class IngestionService:
         await self._jobs.create(
             job, max_active_per_tenant=self._settings.ingest_max_active_jobs_per_tenant
         )
+        # Store the bytes BEFORE replying 202 (and before the task starts), so an accepted upload
+        # survives a crash/restart and can be resumed from the stored bytes.
+        upload = StoredUpload(
+            tenant_id=identity.tenant_id,
+            job_id=job.job_id,
+            content=content,
+            content_type=content_type,
+            content_sha256=hashlib.sha256(content).hexdigest(),
+            submitter_clearance=identity.clearance,
+            submitter_roles=identity.roles,
+        )
+        store_error: str | None = None
+        try:
+            await self._blobs.put(upload)
+        except Exception as exc:
+            store_error = type(exc).__name__
+        if store_error is not None:
+            # Handled OUTSIDE the except block: if marking the job failed also raises, its logged
+            # traceback must not chain the put error, whose text may carry content or credentials.
+            logger.error("ingest job %s upload store failed (%s)", job.job_id, store_error)
+            await self._mark_failed(job, INGEST_UPLOAD_STORE_FAILED_ERROR)
+            raise ServiceUnavailableError("the upload could not be stored; try again")
+        self._start(identity, job, content, content_type, embedding_model)
+        return job
+
+    def _start(
+        self,
+        identity: Identity,
+        job: IngestJob,
+        content: bytes,
+        content_type: str | None,
+        embedding_model: str,
+    ) -> None:
+        """Create and track the ingest task (shared by submit and resume)."""
         task = asyncio.create_task(
             self._run(identity, job, content, content_type, embedding_model),
             name=f"ingest-{job.job_id}",
@@ -154,7 +204,6 @@ class IngestionService:
         self._tasks.add(task)
         self._jobs_by_task[task] = job
         task.add_done_callback(self._forget_task)
-        return job
 
     def _forget_task(self, task: asyncio.Task[None]) -> None:
         self._tasks.discard(task)
@@ -175,19 +224,81 @@ class IngestionService:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
     async def aclose(self) -> None:
-        """Cancel pending work; each cancelled job is recorded as failed by _run."""
+        """Cancel pending work. A cancelled job is NOT failed: its bytes are already stored,
+        so the next start (or another replica) claims it and resumes it once its lease expires."""
         tasks = list(self._tasks)
-        pending_jobs = [self._jobs_by_task[task] for task in tasks if task in self._jobs_by_task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        # A task cancelled before its first step never ran _run; close its job out here.
-        for job in pending_jobs:
-            current = await self._jobs.get(job.tenant_id, job.job_id)
-            if current and current.status in (JobStatus.QUEUED, JobStatus.RUNNING):
-                await self._mark_failed(
-                    current, "CancelledError: ingestion cancelled during shutdown"
-                )
+
+    async def resume(self, keys: Sequence[tuple[str, str]]) -> int:
+        """Resume stale jobs from their stored bytes; returns how many were started.
+
+        Each key is (tenant_id, job_id) already claimed by the maintenance pass. Refusals (missing
+        upload, sha256 mismatch, snapshot that cannot rebuild an Identity) mark the job failed with
+        a fixed text, delete the bytes, and move on. A job already tracked in this process, or not
+        QUEUED, is skipped. Each key is isolated: an error on one (a database blip, a poison row)
+        is logged by id and class and never stops the others; that job stays queued and is claimed
+        again after its lease expires, within its recovery budget."""
+        started = 0
+        tracked = {(job.tenant_id, job.job_id) for job in self._jobs_by_task.values()}
+        for tenant_id, job_id in keys:
+            if (tenant_id, job_id) in tracked:
+                continue  # already tracked in this process: do not resume twice
+            try:
+                started += await self._resume_one(tenant_id, job_id)
+            except Exception as exc:
+                logger.warning("ingest job %s resume failed (%s)", job_id, type(exc).__name__)
+        return started
+
+    async def _resume_one(self, tenant_id: str, job_id: str) -> int:
+        """Start one claimed job from its stored bytes: 1 when started, 0 if skipped or refused."""
+        job = await self._jobs.get(tenant_id, job_id)
+        if job is None or job.status is not JobStatus.QUEUED:
+            return 0
+        upload = await self._blobs.get(tenant_id, job_id)
+        if upload is None:
+            await self._refuse(job, INGEST_UPLOAD_MISSING_ERROR)
+            return 0
+        if hashlib.sha256(upload.content).hexdigest() != upload.content_sha256:
+            await self._refuse(job, INGEST_UPLOAD_CORRUPT_ERROR)
+            return 0
+        try:
+            identity = Identity(
+                tenant_id=job.tenant_id,
+                user_id=job.user_id,
+                clearance=upload.submitter_clearance,
+                roles=upload.submitter_roles,
+            )
+        except ValueError:
+            await self._refuse(job, INGEST_UPLOAD_CORRUPT_ERROR)
+            return 0
+        logger.info("resuming ingest job %s", job.job_id)
+        self._start(
+            identity,
+            job,
+            upload.content,
+            upload.content_type,
+            embedding_identity(self._settings.embedding_spec),
+        )
+        return 1
+
+    async def _refuse(self, job: IngestJob, error: str) -> None:
+        """Terminal refusal for a job whose stored bytes cannot be resumed: fail it and drop the
+        bytes (the sweep is the backstop)."""
+        logger.warning("ingest job %s not resumable", job.job_id)
+        await self._mark_failed(job, error)
+        await self._discard_upload(job)
+
+    async def _discard_upload(self, job: IngestJob) -> None:
+        """Best-effort delete of the stored bytes; a failed delete is logged ids-only (the sweep is
+        the backstop)."""
+        try:
+            await self._blobs.delete(job.tenant_id, job.job_id)
+        except Exception as exc:
+            logger.warning(
+                "ingest job %s upload discard failed (%s)", job.job_id, type(exc).__name__
+            )
 
     async def _run(
         self,
@@ -198,9 +309,9 @@ class IngestionService:
         embedding_model: str,
     ) -> None:
         try:
-            # The job stays QUEUED while it waits for a slot; cancelling it here marks it failed.
-            # The job id is the trace id of its embedding calls (x-litellm-trace-id). The scope is
-            # bound here, in the coroutine that owns the whole job.
+            # The job stays QUEUED while it waits for a slot; cancelling it leaves it for recovery,
+            # never failed. The job id is the trace id of its embedding calls (x-litellm-trace-id).
+            # The scope is bound here, in the coroutine that owns the whole job.
             with trace_scope(job.job_id):
                 async with self._slots:
                     await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
@@ -213,17 +324,20 @@ class IngestionService:
                         status=JobStatus.COMPLETED,
                         chunk_count=chunk_count,
                     )
+                    await self._discard_upload(job)
         except asyncio.CancelledError:
-            await self._mark_failed(job, "CancelledError: ingestion cancelled during shutdown")
+            logger.info("ingest job %s cancelled; left for recovery", job.job_id)
             raise
         except _IngestRetryExhaustedError as exhausted:
             # `__cause__` is always set (raised via `raise ... from exc`).
             exc = exhausted.__cause__ if exhausted.__cause__ is not None else exhausted
             self._log_failure(job, exc)
             await self._mark_failed(job, _public_error(exc, attempts=exhausted.attempts))
+            await self._discard_upload(job)
         except Exception as exc:
             self._log_failure(job, exc)
             await self._mark_failed(job, _public_error(exc))
+            await self._discard_upload(job)
 
     def _log_failure(self, job: IngestJob, exc: Exception) -> None:
         if isinstance(exc, ServiceError):

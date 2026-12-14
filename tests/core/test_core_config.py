@@ -213,6 +213,48 @@ def test_ingest_retry_settings_come_from_the_environment(monkeypatch):
     assert settings.ingest_retry_max_seconds == 30.0
 
 
+# ---- durable upload recovery (Slice B) --------------------------------------------------------
+
+
+def test_ingest_recovery_defaults():
+    settings = build()
+
+    assert settings.ingest_max_recoveries == 2
+    assert settings.ingest_recovery_batch == 10
+
+
+@pytest.mark.parametrize("value", [0, -1, 11, 100])
+def test_ingest_max_recoveries_outside_1_to_10_is_refused(value):
+    with pytest.raises(ValidationError):
+        build(ingest_max_recoveries=value)
+
+
+@pytest.mark.parametrize("value", [1, 10])
+def test_ingest_max_recoveries_at_the_bounds_is_accepted(value):
+    assert build(ingest_max_recoveries=value).ingest_max_recoveries == value
+
+
+@pytest.mark.parametrize("value", [0, -1, 101, 1000])
+def test_ingest_recovery_batch_outside_1_to_100_is_refused(value):
+    with pytest.raises(ValidationError):
+        build(ingest_recovery_batch=value)
+
+
+@pytest.mark.parametrize("value", [1, 100])
+def test_ingest_recovery_batch_at_the_bounds_is_accepted(value):
+    assert build(ingest_recovery_batch=value).ingest_recovery_batch == value
+
+
+def test_ingest_recovery_settings_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("INGEST_MAX_RECOVERIES", "5")
+    monkeypatch.setenv("INGEST_RECOVERY_BATCH", "25")
+
+    settings = build()
+
+    assert settings.ingest_max_recoveries == 5
+    assert settings.ingest_recovery_batch == 25
+
+
 def test_an_alias_cannot_smuggle_a_dimension_into_the_identity():
     # without the charset rule these two specs would share one identity string
     from rag_harness_service.gateway.embeddings import EmbeddingSpec, embedding_identity

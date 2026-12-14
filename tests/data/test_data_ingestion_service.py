@@ -19,7 +19,11 @@ from rag_harness_service.core.exceptions import (
 )
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import JobStatus
-from rag_harness_service.repositories.memory import InMemoryJobRepository, InMemoryVectorRepository
+from rag_harness_service.repositories.memory import (
+    InMemoryBlobStore,
+    InMemoryJobRepository,
+    InMemoryVectorRepository,
+)
 from rag_harness_service.services import ingestion as ingestion_module
 from rag_harness_service.services.ingestion import IngestionService, content_doc_id
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
@@ -87,10 +91,12 @@ def build(embeddings: Embeddings | None = None, breakers=None, **settings_overri
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = RecordingJobs()
     vectors = InMemoryVectorRepository()
+    blobs = InMemoryBlobStore()
     service = IngestionService(
         settings=settings,
         vectors=vectors,
         jobs=jobs,
+        blobs=blobs,
         models=FakeModelProvider(embeddings=embeddings or HashingEmbeddings()),
         breakers=breakers or FakeBreakers(),
     )
@@ -394,9 +400,9 @@ async def test_wait_idle_with_nothing_pending_returns():
     await service.wait_idle()
 
 
-async def test_aclose_cancels_running_work_and_marks_it_failed():
+async def test_aclose_cancels_running_work_and_leaves_it_for_recovery():
     embeddings = BlockingEmbeddings()
-    service, _, vectors = build(embeddings=embeddings)
+    service, jobs, vectors = build(embeddings=embeddings)
     job = await submit(service)
     for _ in range(200):  # let the task reach the blocking embedding call
         if embeddings.started.is_set():
@@ -407,21 +413,21 @@ async def test_aclose_cancels_running_work_and_marks_it_failed():
     await service.aclose()
     embeddings.release.set()
 
-    failed = await service.get_job(ALICE, job.job_id)
-    assert failed.status is JobStatus.FAILED
-    assert "cancelled" in failed.error.lower()
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status in (JobStatus.QUEUED, JobStatus.RUNNING)
+    assert left.error is None
     assert await vectors.count("tenant-a") == 0
 
 
-async def test_aclose_before_task_starts_still_fails_the_job():
-    service, _, _ = build()
+async def test_aclose_before_task_starts_leaves_the_job_for_recovery():
+    service, jobs, _ = build()
     job = await submit(service)
 
     await service.aclose()
 
-    failed = await service.get_job(ALICE, job.job_id)
-    assert failed.status is JobStatus.FAILED
-    assert "cancelled" in failed.error.lower()
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status in (JobStatus.QUEUED, JobStatus.RUNNING)
+    assert left.error is None
 
 
 # --- replace policy for an existing (tenant, doc_id) ----------------------------------------

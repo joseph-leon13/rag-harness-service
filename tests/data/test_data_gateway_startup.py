@@ -159,7 +159,8 @@ async def test_v12_the_provider_is_closed_after_ingestion_is_drained():
         "embedding-cancelled",
         "aclose",
     ]
-    assert (await container.jobs.get("t", job.job_id)).status.value == "failed"
+    # Shutdown leaves the job for recovery instead of failing it.
+    assert (await container.jobs.get("t", job.job_id)).status.value in {"queued", "running"}
 
 
 async def test_v12_the_real_provider_closes_its_http_clients_on_shutdown():

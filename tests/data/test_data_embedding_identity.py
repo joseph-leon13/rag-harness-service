@@ -14,7 +14,11 @@ from rag_harness_service.gateway.embeddings import EmbeddingSpec, embedding_iden
 from rag_harness_service.harness.context import HarnessDeps
 from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
 from rag_harness_service.harness.skills.loader import FileSkillLoader
-from rag_harness_service.repositories.memory import InMemoryJobRepository, InMemoryVectorRepository
+from rag_harness_service.repositories.memory import (
+    InMemoryBlobStore,
+    InMemoryJobRepository,
+    InMemoryVectorRepository,
+)
 from rag_harness_service.services.ingestion import IngestionService
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
@@ -114,6 +118,7 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
         settings=settings,
         vectors=vectors,
         jobs=InMemoryJobRepository(),
+        blobs=InMemoryBlobStore(),
         models=provider,
         breakers=breakers,
     )
@@ -168,6 +173,7 @@ async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(la
         settings=make_settings(**base),
         vectors=vectors,
         jobs=InMemoryJobRepository(),
+        blobs=InMemoryBlobStore(),
         models=provider,
         breakers=breakers,
     )

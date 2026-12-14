@@ -11,7 +11,11 @@ from rag_harness_service.core.exceptions import UpstreamModelError
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.gateway.embeddings import EmbeddingSpec, build_embedder
 from rag_harness_service.models.domain import JobStatus
-from rag_harness_service.repositories.memory import InMemoryJobRepository, InMemoryVectorRepository
+from rag_harness_service.repositories.memory import (
+    InMemoryBlobStore,
+    InMemoryJobRepository,
+    InMemoryVectorRepository,
+)
 from rag_harness_service.services.ingestion import IngestionService
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
@@ -264,6 +268,7 @@ def ingestion(embeddings: Embeddings, **settings):
         settings=make_settings(chunk_size=100, chunk_overlap=10, embed_batch_size=2, **settings),
         vectors=vectors,
         jobs=jobs,
+        blobs=InMemoryBlobStore(),
         models=FakeModelProvider(embeddings=embeddings),
         breakers=_Breakers(),
     )

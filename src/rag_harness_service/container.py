@@ -101,7 +101,12 @@ def build_container(
     vectors, jobs, traces = repos.vectors, repos.jobs, repos.traces
     eval_dataset, feedback = repos.eval_dataset, repos.feedback
     ingestion = IngestionService(
-        settings=settings, vectors=vectors, jobs=jobs, models=models, breakers=breakers
+        settings=settings,
+        vectors=vectors,
+        jobs=jobs,
+        blobs=repos.blobs,
+        models=models,
+        breakers=breakers,
     )
     return Container(
         settings=settings,
@@ -130,8 +135,11 @@ def build_container(
         job_maintenance=JobMaintenance(
             jobs=jobs,
             active_jobs=ingestion.active_job_keys,
+            resume=ingestion.resume,
             lease_seconds=settings.ingest_job_lease_seconds,
             heartbeat_seconds=settings.ingest_heartbeat_seconds,
+            max_recoveries=settings.ingest_max_recoveries,
+            recovery_batch=settings.ingest_recovery_batch,
         ),
         database=repos.database,
     )
@@ -159,8 +167,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The exit stack unwinds LIFO, and the order is load-bearing. Shutdown runs:
-        #   1. ingestion.aclose  (cancelled jobs are recorded as failed: the database must be open;
-        #      they may still be mid-call to the Gateway, so the model clients outlive them)
+        #   1. ingestion.aclose  (cancelled jobs are left queued/running for the next start to
+        #      resume, NOT failed: the database must be open; they may still be mid-call to the
+        #      Gateway, so the model clients outlive them)
         #   2. job_maintenance.stop
         #   3. the checkpointer pool
         #   4. the application pool

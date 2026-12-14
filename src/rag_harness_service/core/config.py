@@ -179,6 +179,11 @@ class Settings(BaseSettings):
     ingest_retry_base_seconds: float = Field(default=5.0, ge=0, le=600)
     ingest_retry_max_seconds: float = Field(default=60.0, ge=0, le=600)
 
+    # Durable upload recovery: how many times a restarted service may claim a stale job before the
+    # sweep fails it, and how many jobs one maintenance pass claims at most.
+    ingest_max_recoveries: int = Field(default=2, ge=1, le=10)
+    ingest_recovery_batch: int = Field(default=10, ge=1, le=100)
+
     @field_validator("chat_aliases_allowed", mode="before")
     @classmethod
     def _split_chat_aliases(cls, value: Any) -> Any:

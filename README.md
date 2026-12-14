@@ -256,9 +256,16 @@ the kind is in the log. Each call carries the request's trace id in `x-litellm-t
 and residuals: [ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md).
 
 **Durability and replicas.** Ingest jobs are durable rows with a lease that a heartbeat renews
-(`INGEST_HEARTBEAT_SECONDS`). At startup and periodically a sweep marks jobs whose lease is at
-least `INGEST_JOB_LEASE_SECONDS` stale as failed (`INGEST_INTERRUPTED`); the client resubmits,
-which is idempotent for the default content-hash `doc_id`. Interrupted jobs are not resumed.
+(`INGEST_HEARTBEAT_SECONDS`). The raw upload is stored in Postgres (`rag.ingest_uploads`, under
+the same tenant RLS) before the service replies 202, and deleted when the job completes or fails.
+A job whose lease is at least `INGEST_JOB_LEASE_SECONDS` stale (the process died, or shut down
+mid-job: shutdown no longer fails jobs) is claimed by the next start or another replica and
+resumed from the stored bytes, at most `INGEST_MAX_RECOVERIES` times, `INGEST_RECOVERY_BATCH` per
+pass. The resumed job runs with the submitter's clearance and roles as of submit time. Only a job
+without stored bytes, or one that has used its recoveries, is marked failed
+(`INGEST_INTERRUPTED`, once 1.5 times the lease has passed, so a job that turns stale while a pass
+is resuming others is claimed next time rather than failed); the client then resubmits, which is idempotent for the default
+content-hash `doc_id`.
 Per-thread locks are per process, so **run exactly one app replica** (or use sticky routing by
 thread) until a cross-replica design exists. If you scale out, keep the connection budget:
 `replicas * (DB_POOL_MAX_SIZE + CHECKPOINT_POOL_MAX_SIZE) + 10 <= max_connections` (100 in the
@@ -476,8 +483,10 @@ Persistence and platform:
   because approximate indexes filter after the index scan.
 - Per-thread locks are per process: run one app replica (or use sticky routing) until a
   cross-replica lease/fencing design exists.
-- An interrupted ingest job is marked failed (`INGEST_INTERRUPTED`) and must be resubmitted; it
-  is not resumed, because that would need the raw upload stored durably.
+- An interrupted ingest job resumes only after its lease expires (up to
+  `INGEST_JOB_LEASE_SECONDS` after a restart), and a resumed job uses the submitter's roles and
+  clearance from submit time, not the current ones. Resumed jobs hold their bytes in memory while
+  they wait for an ingest slot.
 - Checkpointed text is not scrubbed when a document is deleted or reclassified (the
   checkpointer's blob format is library-internal).
 - Feature flags are durable and shared across replicas but remain global, not per tenant, and

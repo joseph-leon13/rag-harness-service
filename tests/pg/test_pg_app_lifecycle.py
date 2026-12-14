@@ -319,7 +319,7 @@ async def test_lifespan_opens_then_closes_resources_in_the_load_bearing_order(
     ]
 
 
-async def test_shutdown_with_an_ingest_job_in_flight_records_it_failed_while_the_database_is_open(
+async def test_a_job_interrupted_by_shutdown_is_resumed_by_the_next_start(
     pg_clean: PgUrls,
 ) -> None:
     embeddings = BlockingEmbeddings()
@@ -333,26 +333,61 @@ async def test_shutdown_with_an_ingest_job_in_flight_records_it_failed_while_the
                 data={"classification": "internal"},
             )
             assert upload.status_code == 202
+            job_id = upload.json()["job_id"]
+            doc_id = upload.json()["doc_id"]
             for _ in range(200):  # wait until the job is really inside the embedding call
                 if embeddings.started.is_set():
                     break
                 await asyncio.sleep(0.01)
             assert embeddings.started.is_set()
-            job_id = upload.json()["job_id"]
-            running = await rig.client.get(
-                f"/api/v1/rag/ingest/{job_id}", headers=auth_header(**TENANT_A)
-            )
-            assert running.json()["status"] in {"queued", "running"}
     finally:
         embeddings.release.set()  # let the cancelled worker thread finish
 
+    # Shutdown does not fail the job: it is still queued/running with no error, and its bytes
+    # are stored, ready for the next start to resume.
     rows = admin_rows(
         pg_clean,
         "SELECT status, error FROM rag.ingest_jobs WHERE tenant_id = 'tenant-a' AND job_id = %s",
         (job_id,),
     )
-    assert [status for status, _ in rows] == ["failed"]
-    assert rows[0][1]  # an error message was recorded, which needed the database to be open
+    assert rows[0][0] in {"queued", "running"}
+    assert rows[0][1] is None
+    assert admin_rows(
+        pg_clean,
+        "SELECT count(*) FROM rag.ingest_uploads WHERE tenant_id = 'tenant-a' AND job_id = %s",
+        (job_id,),
+    ) == [(1,)]
+
+    # Age the lease so the next start's maintenance pass sees the job as stale and claims it.
+    with psycopg.connect(pg_clean.admin, autocommit=True) as admin:
+        admin.execute(
+            "UPDATE rag.ingest_jobs SET lease_at = now() - interval '1 hour' "
+            "WHERE tenant_id = 'tenant-a' AND job_id = %s",
+            (job_id,),
+        )
+
+    async with running_app(pg_clean) as second:  # a working embedder: the job can now finish
+        container = second.container
+        await container.job_maintenance.run_once()  # claim + resume the stale job
+        await container.ingestion.wait_idle()
+        foreign = await second.client.get(
+            f"/api/v1/rag/ingest/{job_id}", headers=auth_header(**TENANT_B)
+        )
+
+    assert foreign.status_code == 404
+    assert admin_rows(
+        pg_clean,
+        "SELECT status FROM rag.ingest_jobs WHERE tenant_id = 'tenant-a' AND job_id = %s",
+        (job_id,),
+    ) == [("completed",)]
+    assert admin_rows(
+        pg_clean, "SELECT count(*) FROM rag.documents WHERE doc_id = %s", (doc_id,)
+    ) == [(1,)]
+    assert admin_rows(
+        pg_clean,
+        "SELECT count(*) FROM rag.ingest_uploads WHERE tenant_id = 'tenant-a' AND job_id = %s",
+        (job_id,),
+    ) == [(0,)]
 
 
 # --- startup refusals -------------------------------------------------------------------------

@@ -270,7 +270,11 @@ async def test_maintenance_pass_spares_own_and_replica_jobs_and_fails_orphans(re
         heartbeat_seconds=30,
     )
 
-    assert await maintenance.run_once() == (1, 1)
+    assert await maintenance.run_once() == (
+        1,
+        0,
+        1,
+    )  # (heartbeats, claimed, failed): no resume wired
 
     assert (await repos.jobs.get("t1", "mine")).status is JobStatus.QUEUED
     assert (await repos.jobs.get("t1", "theirs")).status is JobStatus.QUEUED
