@@ -10,6 +10,7 @@ from typing import Any
 
 from rag_harness_service.core.observability import LOGGER_NAME, current_trace_id
 from rag_harness_service.gateway.errors import CALL_ID_HEADER
+from rag_harness_service.gateway.served_models import MODEL_ID_HEADER, note_response
 
 TRACE_ID_HEADER = "x-litellm-trace-id"
 DURATION_HEADER = "x-litellm-response-duration-ms"
@@ -54,15 +55,17 @@ def make_response_hook(logger: logging.Logger | None = None) -> Callable[[Any], 
 
     def on_response(response: Any) -> None:
         status = response.status_code
+        headers = response.headers
+        note_response(status, headers)  # before the log-level check: recording is not logging
         level = logging.WARNING if status >= 400 else logging.DEBUG
         if not log.isEnabledFor(level):
             return
-        headers = response.headers
         log.log(
             level,
-            "gateway_call status=%s call_id=%s duration_ms=%s retries=%s fallbacks=%s",
+            "gateway_call status=%s call_id=%s model_id=%s duration_ms=%s retries=%s fallbacks=%s",
             _safe(status),
             _safe(headers.get(CALL_ID_HEADER)),
+            _safe(headers.get(MODEL_ID_HEADER)),
             _safe(headers.get(DURATION_HEADER)),
             _safe(headers.get(RETRIES_HEADER)),
             _safe(headers.get(FALLBACKS_HEADER)),

@@ -240,6 +240,13 @@ ADR 0002 records what was run. `pytest -m upstream` repeats the real-model check
 are up. A cloud configuration exists only as an untested, unmounted example
 (`docker/litellm/config.bedrock.example.yaml`).
 
+*Which model answered.* The response body names only the alias, and the service key cannot read
+the Gateway's model list. Every Gateway response does carry `x-litellm-model-group`,
+`x-litellm-model-id` and `x-litellm-model-name` (e.g. `embed`, `embed-local-1`, `openai/bge-m3`).
+The client records these from every real response inside `record_served_models()`. A benchmark
+run manifest requires the resulting `served_models` list, so a result cannot be stored without
+naming its models, and an alias answered by two deployments shows up as two entries.
+
 *Reachability.* Inside the Gateway container `127.0.0.1` is the container itself. The example URLs
 use `host.docker.internal`, which Compose maps to the host gateway address. That reaches a server
 published on the host's bridge address or on `0.0.0.0`, but **not one published only on the
@@ -280,7 +287,13 @@ unsupported file, a rejected request or a constraint violation, fails at once. T
 `running` while it waits, so its lease is kept; there is no separate `retrying` status, and the
 attempt count appears only in the log and in a failed job's error (`after N attempts`). A resumed
 job starts a fresh attempt budget, so one upload gets at most
-`(INGEST_MAX_RECOVERIES + 1) * INGEST_RETRY_MAX_ATTEMPTS` attempts.
+`(INGEST_MAX_RECOVERIES + 1) * INGEST_RETRY_MAX_ATTEMPTS` attempts. While the embedding breaker
+is open, a retry first waits until the breaker lets a probe through, then backs off, so a 30 s
+breaker does not use up the 5 s and 10 s retries (that wait comes on top of the backoff cap). Job status writes retry database blips the same
+way. A `completed` write that cannot be made does not fail the job: it is left for recovery, which
+re-runs it (the store step replaces the same chunks). Only if that keeps failing past
+`INGEST_MAX_RECOVERIES` does the sweep mark it `failed` (`INGEST_INTERRUPTED`); its stored chunks
+stay, so check the document list before submitting it again.
 Per-thread locks are per process, so **run exactly one app replica** (or use sticky routing by
 thread) until a cross-replica design exists. If you scale out, keep the connection budget:
 `replicas * (DB_POOL_MAX_SIZE + CHECKPOINT_POOL_MAX_SIZE) + 10 <= max_connections` (100 in the
@@ -502,6 +515,9 @@ Persistence and platform:
   `INGEST_JOB_LEASE_SECONDS` after a restart), and a resumed job uses the submitter's roles and
   clearance from submit time, not the current ones. Resumed jobs hold their bytes in memory while
   they wait for an ingest slot.
+- A job has no retry fields: its attempt count and next retry time are only in the log and in a
+  failed job's error. Storing them on the job (and a `retrying` status) needs a schema migration;
+  it is planned for when a job-status reader needs them.
 - Checkpointed text is not scrubbed when a document is deleted or reclassified (the
   checkpointer's blob format is library-internal).
 - Feature flags are durable and shared across replicas but remain global, not per tenant, and

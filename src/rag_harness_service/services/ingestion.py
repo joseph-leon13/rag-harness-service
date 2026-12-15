@@ -18,7 +18,7 @@ from rag_harness_service.core.exceptions import (
     ServiceUnavailableError,
 )
 from rag_harness_service.core.observability import trace_scope
-from rag_harness_service.core.resilience import BreakerRegistry
+from rag_harness_service.core.resilience import BreakerRegistry, CircuitBreaker
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.text import NUL, strip_nul
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
@@ -36,6 +36,7 @@ from rag_harness_service.pipelines.ingestion.chunking import chunk_text
 from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
 from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
 from rag_harness_service.repositories.base import BlobStore, JobRepository, VectorRepository
+from rag_harness_service.repositories.postgres.transient import is_transient_database_error
 from rag_harness_service.services import document_policy
 from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
 
@@ -80,6 +81,12 @@ class _IngestRetryExhaustedError(Exception):
     def __init__(self, *, attempts: int) -> None:
         super().__init__("ingest retry exhausted")
         self.attempts = attempts
+
+
+class _LeftForRecoveryError(Exception):
+    """Internal: a job status write could not be made. The job is NOT failed and its upload is
+    kept: like a crash, recovery claims it once its lease lapses and re-runs it (the store step is
+    an idempotent upsert), within its recovery budget; past that budget the sweep fails it."""
 
 
 class IngestionService:
@@ -314,20 +321,30 @@ class IngestionService:
             # The scope is bound here, in the coroutine that owns the whole job.
             with trace_scope(job.job_id):
                 async with self._slots:
-                    await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
+                    await self._write_status(job, status=JobStatus.RUNNING)
                     chunk_count = await self._ingest_with_retry(
                         identity, job, content, content_type, embedding_model
                     )
-                    await self._jobs.update(
-                        job.tenant_id,
-                        job.job_id,
-                        status=JobStatus.COMPLETED,
-                        chunk_count=chunk_count,
-                    )
+                    # The content is stored now: from here the job is never marked failed. A
+                    # COMPLETED write that cannot be made leaves the job for recovery instead.
+                    try:
+                        await self._write_status(
+                            job, status=JobStatus.COMPLETED, chunk_count=chunk_count
+                        )
+                    except _LeftForRecoveryError:
+                        raise
+                    except Exception as exc:
+                        raise _LeftForRecoveryError() from exc
                     await self._discard_upload(job)
         except asyncio.CancelledError:
             logger.info("ingest job %s cancelled; left for recovery", job.job_id)
             raise
+        except _LeftForRecoveryError as left:
+            logger.error(
+                "ingest job %s status write failed (%s); left for recovery",
+                job.job_id,
+                type(left.__cause__).__name__,
+            )
         except _IngestRetryExhaustedError as exhausted:
             # `__cause__` is always set (raised via `raise ... from exc`).
             exc = exhausted.__cause__ if exhausted.__cause__ is not None else exhausted
@@ -361,6 +378,49 @@ class IngestionService:
             )
             logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
 
+    async def _write_status(
+        self, job: IngestJob, *, status: JobStatus, chunk_count: int | None = None
+    ) -> None:
+        """Write a job status, retrying a database blip with the ingest retry policy. A permanent
+        error is re-raised; a blip that outlasts the attempts raises `_LeftForRecoveryError`. The
+        job stays in `active_job_keys` meanwhile, so its lease is heartbeated through the waits."""
+        settings = self._settings
+        max_attempts = settings.ingest_retry_max_attempts
+        attempt = 1
+        while True:
+            try:
+                await self._jobs.update(
+                    job.tenant_id, job.job_id, status=status, chunk_count=chunk_count
+                )
+                return
+            except Exception as exc:
+                if not is_transient_database_error(exc):
+                    raise
+                if attempt >= max_attempts:
+                    raise _LeftForRecoveryError() from exc
+                delay = retry_delay(
+                    job.job_id,
+                    attempt,
+                    settings.ingest_retry_base_seconds,
+                    settings.ingest_retry_max_seconds,
+                )
+                logger.warning(
+                    "ingest job %s %s status write failed (attempt %d of %d, %s): "
+                    "retrying in %.2fs",
+                    job.job_id,
+                    status.value,
+                    attempt,
+                    max_attempts,
+                    type(exc).__name__,
+                    delay,
+                )
+            await self._sleep(delay)
+            attempt += 1
+
+    def _embed_breaker(self) -> CircuitBreaker:
+        """The one breaker every ingest embedding call goes through (also read by the retry)."""
+        return self._breakers.get(f"embed:{self._settings.embedding_spec.alias}")
+
     async def _ingest_with_retry(
         self,
         identity: Identity,
@@ -390,7 +450,11 @@ class IngestionService:
                     # exactly as today, but record the final attempt count via the wrapper so the
                     # public error can carry "(after N attempts)".
                     raise _IngestRetryExhaustedError(attempts=attempt) from exc
-                delay = retry_delay(
+                # An open breaker refuses every call until its reset timeout; retrying before then
+                # only spends an attempt. Whatever this failure was (the call that tripped the
+                # breaker, or a refusal), wait until the breaker lets a probe through, then the
+                # usual backoff, so the next attempt can be the probe or follow it.
+                delay = self._embed_breaker().seconds_until_probe() + retry_delay(
                     job.job_id,
                     attempt,
                     settings.ingest_retry_base_seconds,
@@ -438,7 +502,7 @@ class IngestionService:
                 texts,
                 batch_size=settings.embed_batch_size,
                 concurrency=settings.embed_concurrency,
-                breaker=self._breakers.get(f"embed:{alias}"),
+                breaker=self._embed_breaker(),
             )
         except ServiceError:  # includes CircuitOpenError and the malformed-response tollgate
             raise

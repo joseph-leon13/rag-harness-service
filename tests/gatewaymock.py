@@ -57,6 +57,15 @@ FORBIDDEN_BODY_KEYS = frozenset({"api_base", "base_url", "api_key", "model_list"
 FORBIDDEN_BODY_PREFIXES = ("aws_", "azure_", "vertex_")
 
 
+def served_headers(alias: str) -> dict[str, str]:
+    """The headers a real Gateway adds to say which deployment answered an alias."""
+    return {
+        "x-litellm-model-group": alias,
+        "x-litellm-model-id": f"{alias}-mock-1",
+        "x-litellm-model-name": f"mock/{alias}-model",
+    }
+
+
 def shape_violations(seen: "SeenRequest") -> list[str]:
     """Why a recorded model request is outside the reviewed shape (empty when it is inside)."""
     route = next((r for r in REVIEWED_BODY_KEYS if seen.path.endswith(r)), None)
@@ -152,7 +161,7 @@ class MockGateway:
                     "data": data,
                     "usage": {"prompt_tokens": 1, "total_tokens": 1},
                 },
-                headers={"x-litellm-call-id": "call-embed"},
+                headers={"x-litellm-call-id": "call-embed", **served_headers(body["model"])},
             )
         if path.endswith("/chat/completions"):
             return self._chat(body)
@@ -162,7 +171,7 @@ class MockGateway:
         last = body["messages"][-1]
         ids = DOC_ID_ATTR.findall(_content_text(last.get("content")))
         answer = f"Per the documents [{ids[0]}] this is the answer." if ids else "No documents."
-        headers = {"x-litellm-call-id": "call-chat"}
+        headers = {"x-litellm-call-id": "call-chat", **served_headers(body["model"])}
         if body.get("stream"):
             chunks = [
                 {"role": "assistant", "content": answer},

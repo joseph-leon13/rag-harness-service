@@ -276,6 +276,9 @@ def ingestion(embeddings: Embeddings, **settings):
 
 
 class _Breaker:
+    def seconds_until_probe(self) -> float:
+        return 0.0
+
     async def call(self, fn):
         return await fn()
 

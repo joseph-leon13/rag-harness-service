@@ -85,3 +85,16 @@ def test_u4_a_streamed_chat_sends_delta_chunks_then_done(gateway: httpx.Client) 
         if chunk["choices"]
     )
     assert text.strip()
+
+
+def test_u5_each_response_names_the_real_model_behind_the_alias(gateway: httpx.Client) -> None:
+    """Benchmark results record the model from these headers (gateway/served_models.py)."""
+    from rag_harness_service.gateway.served_models import served_model_from_headers
+
+    response = gateway.post("/v1/embeddings", json={"model": EMBEDDING_ALIAS, "input": ["harbor"]})
+    assert response.status_code == 200, response.status_code
+    served = served_model_from_headers(response.headers)
+    assert served is not None
+    assert served.alias == EMBEDDING_ALIAS
+    assert served.model_name != EMBEDDING_ALIAS  # the provider model, not the alias again
+    assert served.model_id

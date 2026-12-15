@@ -45,6 +45,12 @@ class CircuitBreaker:
             return BreakerState.HALF_OPEN
         return BreakerState.OPEN
 
+    def seconds_until_probe(self) -> float:
+        """Seconds until a call may be let through as the probe; 0 when closed or half-open."""
+        if self._opened_at is None:
+            return 0.0
+        return max(0.0, self._reset_timeout_s - (self._clock() - self._opened_at))
+
     def _timeout_elapsed(self) -> bool:
         assert self._opened_at is not None
         return self._clock() - self._opened_at >= self._reset_timeout_s

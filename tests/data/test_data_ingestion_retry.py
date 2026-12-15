@@ -11,6 +11,7 @@ from psycopg import errors as pg_errors
 from psycopg_pool import PoolTimeout
 
 from rag_harness_service.core.exceptions import CircuitOpenError, IngestionError, UpstreamModelError
+from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import JobStatus
 from rag_harness_service.repositories.memory import (
@@ -33,6 +34,9 @@ class FakeBreaker:
         self.name = name
         self.calls = 0
         self.fail = fail
+
+    def seconds_until_probe(self) -> float:
+        return 0.0
 
     async def call(self, fn):
         self.calls += 1
@@ -562,3 +566,229 @@ async def test_a_plain_error_logs_its_class_at_error_and_its_text_only_at_debug(
         r.levelno == logging.DEBUG and r.exc_info and canary in caplog.handler.format(r)
         for r in caplog.records
     )
+
+
+# --- status writes: a failed write never fails a job whose content is stored ---
+
+
+class FlakyStatusJobs(InMemoryJobRepository):
+    """Writes of `status` raise `error` for the first `failures` attempts; others pass through."""
+
+    def __init__(self, status: JobStatus, error: Exception, failures: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.status = status
+        self.error = error
+        self.failures = failures
+        self.attempts = 0
+
+    async def update(self, tenant_id, job_id, *, status, error=None, chunk_count=None):
+        if status is self.status:
+            self.attempts += 1
+            if self.attempts <= self.failures:
+                raise self.error
+        return await super().update(
+            tenant_id, job_id, status=status, error=error, chunk_count=chunk_count
+        )
+
+
+async def test_a_completed_write_blip_is_retried_and_the_job_completes():
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(JobStatus.COMPLETED, pg_errors.AdminShutdown(), 1, uploads=blobs)
+    sleep = RecordingSleep()
+    service, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=sleep)
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    done = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert done.status is JobStatus.COMPLETED
+    assert jobs.attempts == 2
+    assert sleep.delays == [retry_delay(job.job_id, 1, 5.0, 60.0)]
+    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "failures"),
+    # A blip is retried three times before the job is left; a permanent error is not retried.
+    [(pg_errors.AdminShutdown(), 3), (pg_errors.CheckViolation(), 1)],
+    ids=["blip", "permanent"],
+)
+async def test_a_completed_write_that_cannot_be_made_leaves_the_job_for_recovery(error, failures):
+    clock = Clock()
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(JobStatus.COMPLETED, error, failures, clock=clock, uploads=blobs)
+    first, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
+
+    job = await _submit(first)
+    await first.wait_idle()
+
+    # The content is stored, so the job is NOT failed, and its upload is kept for the re-run.
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status is JobStatus.RUNNING
+    assert left.error is None
+    assert await vectors.count(ALICE.tenant_id) > 0
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is not None
+
+    # Recovery re-runs it (the upsert replaces the same chunks) and records COMPLETED.
+    second, _ = _durable_service(jobs, blobs, HashingEmbeddings(), vectors=vectors)
+    maintenance = _maintenance(jobs, second)
+    clock.advance(LEASE_SECONDS + 1)
+    assert await maintenance.run_once() == (0, 1, 0)
+    await second.wait_idle()
+
+    done = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert done.status is JobStatus.COMPLETED
+    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is None
+
+
+async def test_a_running_write_blip_that_outlasts_the_attempts_leaves_the_job_queued():
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(JobStatus.RUNNING, pg_errors.AdminShutdown(), 100, uploads=blobs)
+    embeddings = ScriptedEmbeddings("timeout", failures=0)
+    sleep = RecordingSleep()
+    service, vectors = _durable_service(jobs, blobs, embeddings, sleep=sleep)
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status is JobStatus.QUEUED
+    assert left.error is None
+    assert jobs.attempts == 3
+    assert len(sleep.delays) == 2
+    assert embeddings.document_calls == 0
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is not None
+
+
+async def test_a_permanent_running_write_error_still_fails_the_job():
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(JobStatus.RUNNING, pg_errors.CheckViolation(), 1, uploads=blobs)
+    sleep = RecordingSleep()
+    service, _ = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=sleep)
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    failed = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert failed.status is JobStatus.FAILED
+    assert sleep.delays == []
+
+
+async def test_a_status_write_failure_log_line_carries_the_class_not_the_text(caplog):
+    caplog.set_level(logging.DEBUG, logger="rag_harness_service")
+    canary = "canary-status-text-77"
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(JobStatus.COMPLETED, pg_errors.AdminShutdown(canary), 3, uploads=blobs)
+    service, _ = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    assert any(
+        r.levelno == logging.ERROR and job.job_id in r.getMessage() and "recovery" in r.getMessage()
+        for r in caplog.records
+    )
+    for record in caplog.records:
+        assert canary not in caplog.handler.format(record)
+
+
+# --- an open breaker: the retry waits it out instead of spending its attempts ---
+
+
+class MonotonicClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class ClockSleep:
+    """Records each delay and advances the breaker's clock by it."""
+
+    def __init__(self, clock: MonotonicClock) -> None:
+        self.clock = clock
+        self.delays: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self.clock.now += seconds
+
+
+async def test_a_retry_after_an_open_breaker_waits_for_the_probe_and_completes():
+    clock = MonotonicClock()
+    sleep = ClockSleep(clock)
+    # One failure opens the breaker for 30 s, longer than the 5 s and 10 s retry backoffs.
+    settings = make_settings(
+        chunk_size=200, chunk_overlap=20, embed_batch_size=256, ingest_retry_max_attempts=3
+    )
+    embeddings = ScriptedEmbeddings("timeout", failures=1)
+    vectors = InMemoryVectorRepository()
+    service = IngestionService(
+        settings=settings,
+        vectors=vectors,
+        jobs=InMemoryJobRepository(),
+        blobs=InMemoryBlobStore(),
+        models=FakeModelProvider(embeddings=embeddings),
+        breakers=BreakerRegistry(failure_threshold=1, reset_timeout_s=30.0, clock=clock),
+        sleep=sleep,
+    )
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    done = await service.get_job(ALICE, job.job_id)
+    assert done.status is JobStatus.COMPLETED, done.error
+    # Attempt 1 trips the breaker, so the wait is the breaker's full 30 s plus the backoff; attempt
+    # 2 is the probe and succeeds. No attempt is spent on a refusal.
+    assert sleep.delays == [pytest.approx(30.0 + retry_delay(job.job_id, 1, 5.0, 60.0))]
+    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
+
+
+def test_seconds_until_probe_counts_down_and_is_zero_when_closed_or_half_open():
+    clock = MonotonicClock()
+    breaker = BreakerRegistry(failure_threshold=1, reset_timeout_s=30.0, clock=clock).get("b")
+    assert breaker.seconds_until_probe() == 0.0
+
+    async def fail():
+        raise RuntimeError("x")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(breaker.call(fail))
+    assert breaker.seconds_until_probe() == 30.0
+    clock.now += 12.0
+    assert breaker.seconds_until_probe() == 18.0
+    clock.now += 18.0
+    assert breaker.seconds_until_probe() == 0.0
+
+
+async def test_a_completed_write_that_never_succeeds_fails_only_once_recovery_runs_out():
+    """The documented bound: recovery re-runs the job up to its budget, then the sweep fails it
+    (INGEST_INTERRUPTED) and deletes the upload; the chunks it stored stay stored."""
+    clock = Clock()
+    blobs = InMemoryBlobStore()
+    jobs = FlakyStatusJobs(
+        JobStatus.COMPLETED, pg_errors.CheckViolation(), 100, clock=clock, uploads=blobs
+    )
+    first, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
+    job = await _submit(first)
+    await first.wait_idle()
+
+    later, _ = _durable_service(jobs, blobs, HashingEmbeddings(), vectors=vectors)
+    maintenance = _maintenance(jobs, later)  # max_recoveries=2
+    for _ in range(2):
+        clock.advance(LEASE_SECONDS + 1)
+        assert await maintenance.run_once() == (0, 1, 0)
+        await later.wait_idle()
+        assert (await jobs.get(ALICE.tenant_id, job.job_id)).status is JobStatus.RUNNING
+
+    clock.advance(LEASE_SECONDS * 2)
+    assert await maintenance.run_once() == (0, 0, 1)
+    failed = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert failed.status is JobStatus.FAILED
+    assert failed.error.startswith("INGEST_INTERRUPTED")
+    assert jobs.attempts == 3
+    assert await vectors.count(ALICE.tenant_id) > 0
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is None

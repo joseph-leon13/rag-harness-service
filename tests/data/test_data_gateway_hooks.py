@@ -180,7 +180,8 @@ def test_hostile_header_values_are_cleaned_to_the_exact_safe_text(caplog):
 
     (record,) = gateway_lines(caplog)
     message = record.getMessage()
-    assert f"call_id=a_b_c__d_s{'z' * 54} duration_ms=-" in message  # value capped at 64 characters
+    # each value capped at 64 characters
+    assert f"call_id=a_b_c__d_s{'z' * 54} model_id=- duration_ms=-" in message
     assert "\n" not in message and "\r" not in message and message.isascii()
 
 
@@ -191,6 +192,7 @@ def test_header_name_literals_are_pinned():
     assert hooks.RETRIES_HEADER == "x-litellm-attempted-retries"
     assert hooks.FALLBACKS_HEADER == "x-litellm-attempted-fallbacks"
     assert FORBIDDEN_LOG_HEADERS == frozenset({"authorization", "x-litellm-model-api-base"})
+    assert hooks.MODEL_ID_HEADER == "x-litellm-model-id"
 
 
 def test_call_id_header_has_one_definition():
@@ -205,7 +207,7 @@ def test_missing_headers_log_dashes(caplog):
 
     make_response_hook()(response(200))
 
-    assert "call_id=- duration_ms=- retries=- fallbacks=-" in caplog.text
+    assert "call_id=- model_id=- duration_ms=- retries=- fallbacks=-" in caplog.text
 
 
 def test_debug_line_is_skipped_when_debug_disabled(caplog):

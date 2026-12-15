@@ -4,7 +4,7 @@ import re
 from datetime import date, datetime
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 Metric = str  # "hit@k" "recall@k" "precision@k" "mrr@10" "ndcg@10" "map@100", k in K_VALUES
 K_VALUES: Final = (1, 3, 5, 10, 100)
@@ -64,6 +64,33 @@ class EnvironmentInfo(_Frozen):
     ]  # "scheme://host:port"
 
 
+_SERVED_TEXT_RE: Final = re.compile(r"^[!-~]{1,200}$")  # printable ASCII, no spaces
+
+
+def _served_text(value: str) -> str:
+    if not _SERVED_TEXT_RE.fullmatch(value):
+        raise ValueError("must be 1-200 printable ASCII characters without spaces")
+    return value
+
+
+ServedText = Annotated[str, AfterValidator(_served_text)]
+
+
+class ServedModel(_Frozen):
+    """The real model behind an alias, as the Gateway reported it on the run's own responses."""
+
+    alias: ServedText  # "embed"
+    model_id: ServedText  # the Gateway deployment id (model_info.id in its config)
+    model_name: ServedText  # the provider model the Gateway config names for that deployment
+
+
+def _sorted_unique(models: list[ServedModel]) -> list[ServedModel]:
+    keys = [(m.alias, m.model_id, m.model_name) for m in models]
+    if len(set(keys)) != len(keys):
+        raise ValueError("served_models must not repeat an entry")
+    return sorted(models, key=lambda m: (m.alias, m.model_id, m.model_name))
+
+
 class RunManifest(_Frozen):
     schema_version: Literal[1] = 1
     run_id: str
@@ -75,6 +102,9 @@ class RunManifest(_Frozen):
     config: dict[str, Any]  # canonical: retrieval, profile{name,version,checksum},
     # embedding{identity,query_prefix_sha}, depth, k_values
     environment: EnvironmentInfo
+    # Every model that answered during the run. Required: a result that cannot say which model
+    # produced it is not comparable once an alias is pointed at another model.
+    served_models: Annotated[list[ServedModel], Field(min_length=1), AfterValidator(_sorted_unique)]
     depth_chunks: int  # 200
     depth_docs: int  # 100
     seed: int

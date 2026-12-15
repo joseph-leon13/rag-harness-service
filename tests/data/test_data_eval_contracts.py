@@ -25,6 +25,7 @@ from rag_harness_service.evals.schemas import (
     EnvironmentInfo,
     ItemResult,
     RunManifest,
+    ServedModel,
 )
 from rag_harness_service.pipelines.ingestion.contracts import ChunkDraft, ChunkPlan
 from rag_harness_service.repositories.factory import Repositories, build_repositories
@@ -119,6 +120,9 @@ ENVIRONMENT = dict(
 )
 
 
+SERVED = ServedModel(alias="embed", model_id="embed-local-1", model_name="openai/bge-m3")
+
+
 def manifest(**environment) -> RunManifest:
     return RunManifest(
         run_id="r1",
@@ -129,6 +133,7 @@ def manifest(**environment) -> RunManifest:
         index_fingerprint="i",
         config={},
         environment=EnvironmentInfo(**{**ENVIRONMENT, **environment}),
+        served_models=[SERVED],
         depth_chunks=200,
         depth_docs=100,
         seed=7,
@@ -321,3 +326,30 @@ def test_pyproject_pins_runtime_dependencies_exactly_and_registers_the_eval_entr
         "gateway",
         "upstream",
     }
+
+
+def test_a_manifest_must_name_the_models_that_served_the_run():
+    data = manifest().model_dump()
+    data["served_models"] = []
+    with pytest.raises(ValidationError):
+        RunManifest.model_validate(data)
+    del data["served_models"]
+    with pytest.raises(ValidationError):
+        RunManifest.model_validate(data)
+
+
+def test_served_models_are_sorted_and_never_repeated():
+    data = manifest().model_dump()
+    smart = {"alias": "smart", "model_id": "smart-local-1", "model_name": "openai/q"}
+    embed = SERVED.model_dump()
+    data["served_models"] = [smart, embed]
+    assert [m.alias for m in RunManifest.model_validate(data).served_models] == ["embed", "smart"]
+    data["served_models"] = [embed, embed]
+    with pytest.raises(ValidationError):
+        RunManifest.model_validate(data)
+
+
+@pytest.mark.parametrize("bad", ["", "has space", "x" * 201, "tab\there", "caf\u00e9"])
+def test_a_served_model_field_is_short_printable_ascii(bad):
+    with pytest.raises(ValidationError):
+        ServedModel(alias="embed", model_id=bad, model_name="openai/bge-m3")

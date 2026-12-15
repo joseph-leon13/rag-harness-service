@@ -37,6 +37,9 @@ class FakeBreaker:
         self.calls = 0
         self.fail = fail
 
+    def seconds_until_probe(self) -> float:
+        return 0.0
+
     async def call(self, fn):
         self.calls += 1
         if self.fail:
