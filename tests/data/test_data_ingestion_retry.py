@@ -2,9 +2,13 @@
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from langchain_core.embeddings import Embeddings
+from psycopg import errors as pg_errors
+from psycopg_pool import PoolTimeout
 
 from rag_harness_service.core.exceptions import CircuitOpenError, IngestionError, UpstreamModelError
 from rag_harness_service.core.security.identity import Classification, Identity
@@ -14,8 +18,10 @@ from rag_harness_service.repositories.memory import (
     InMemoryJobRepository,
     InMemoryVectorRepository,
 )
+from rag_harness_service.repositories.postgres.transient import is_transient_database_error
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
+from rag_harness_service.services.job_maintenance import JobMaintenance
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -323,3 +329,236 @@ async def test_retry_log_line_never_carries_exception_text(caplog):
         assert "retrying in" in message
         for secret in secrets:
             assert secret not in message
+
+
+# --- database blips ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        psycopg.OperationalError("connection lost"),  # no SQLSTATE: the client lost the server
+        pg_errors.AdminShutdown(),
+        pg_errors.CannotConnectNow(),
+        pg_errors.QueryCanceled(),  # a statement timeout
+        pg_errors.ConnectionFailure(),
+        pg_errors.SerializationFailure(),
+        pg_errors.DeadlockDetected(),
+        pg_errors.TooManyConnections(),
+        pg_errors.OutOfMemory(),  # class 53, no name hint
+        pg_errors.DiskFull(),
+        pg_errors.ProtocolViolation(),  # class 08, no name hint
+        pg_errors.LockNotAvailable(),
+        pg_errors.IoError(),
+        PoolTimeout(),
+    ],
+    ids=lambda exc: type(exc).__name__,
+)
+def test_is_transient_accepts_database_blips(exc):
+    assert is_transient(exc)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        pg_errors.UniqueViolation(),
+        pg_errors.ForeignKeyViolation(),
+        pg_errors.InvalidTextRepresentation(),
+        pg_errors.InsufficientPrivilege(),
+        pg_errors.ProgramLimitExceeded(),  # an OperationalError, but `54` repeats on every run
+        pg_errors.ObjectInUse(),
+        pg_errors.InFailedSqlTransaction(),
+        psycopg.ProgrammingError("bad sql"),
+    ],
+    ids=lambda exc: type(exc).__name__,
+)
+def test_is_transient_rejects_permanent_database_errors(exc):
+    assert not is_transient(exc)
+
+
+def test_the_database_rule_alone_pins_its_rows():
+    """The upstream class-name rule also matches some of these: check the database rule alone."""
+    for exc in (PoolTimeout(), pg_errors.OutOfMemory(), pg_errors.ProtocolViolation()):
+        assert is_transient_database_error(exc), type(exc).__name__
+    assert not is_transient_database_error(ValueError("x"))
+
+
+class FlakyVectors(InMemoryVectorRepository):
+    """The first `failures` document writes raise `error`; later ones store normally."""
+
+    def __init__(self, error: Exception, failures: int) -> None:
+        super().__init__()
+        self.error = error
+        self.failures = failures
+        self.writes = 0
+
+    async def upsert_document(self, *args, **kwargs):
+        self.writes += 1
+        if self.writes <= self.failures:
+            raise self.error
+        return await super().upsert_document(*args, **kwargs)
+
+
+def _build_with(vectors, *, sleep, **settings_overrides):
+    settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
+    jobs = RecordingJobs()
+    service = IngestionService(
+        settings=settings,
+        vectors=vectors,
+        jobs=jobs,
+        blobs=InMemoryBlobStore(),
+        models=FakeModelProvider(embeddings=HashingEmbeddings()),
+        breakers=FakeBreakers(),
+        sleep=sleep,
+    )
+    return service, jobs
+
+
+async def test_a_database_blip_is_retried_and_the_job_completes():
+    vectors = FlakyVectors(pg_errors.AdminShutdown(), failures=1)
+    sleep = RecordingSleep()
+    service, jobs = _build_with(vectors, sleep=sleep, ingest_retry_max_attempts=3)
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    done = await service.get_job(ALICE, job.job_id)
+    assert done.status is JobStatus.COMPLETED
+    assert vectors.writes == 2
+    assert sleep.delays == [retry_delay(job.job_id, 1, 5.0, 60.0)]
+    assert await vectors.count("tenant-a") == done.chunk_count
+
+
+async def test_a_permanent_database_error_fails_at_once():
+    vectors = FlakyVectors(pg_errors.UniqueViolation(), failures=100)
+    sleep = RecordingSleep()
+    service, _ = _build_with(vectors, sleep=sleep, ingest_retry_max_attempts=3)
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    failed = await service.get_job(ALICE, job.job_id)
+    assert failed.status is JobStatus.FAILED
+    assert vectors.writes == 1
+    assert sleep.delays == []
+
+
+# --- the retry wait against the lease, the sweep and recovery -----------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+LEASE_SECONDS = 30.0
+
+
+def _durable_service(jobs, blobs, embeddings, *, sleep=None, vectors=None):
+    settings = make_settings(
+        chunk_size=200, chunk_overlap=20, embed_batch_size=256, ingest_retry_max_attempts=3
+    )
+    vectors = vectors or InMemoryVectorRepository()
+    service = IngestionService(
+        settings=settings,
+        vectors=vectors,
+        jobs=jobs,
+        blobs=blobs,
+        models=FakeModelProvider(embeddings=embeddings),
+        breakers=FakeBreakers(),
+        sleep=sleep,
+    )
+    return service, vectors
+
+
+def _maintenance(jobs, service):
+    return JobMaintenance(
+        jobs=jobs,
+        active_jobs=service.active_job_keys,
+        resume=service.resume,
+        lease_seconds=LEASE_SECONDS,
+        heartbeat_seconds=3600.0,
+        max_recoveries=2,
+        recovery_batch=10,
+    )
+
+
+async def test_a_job_waiting_to_retry_is_heartbeated_and_never_claimed_or_swept():
+    clock = Clock()
+    blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(clock=clock, uploads=blobs)
+    sleep = BlockingSleep()
+    service, _ = _durable_service(
+        jobs, blobs, ScriptedEmbeddings("timeout", failures=100), sleep=sleep
+    )
+    maintenance = _maintenance(jobs, service)
+
+    job = await _submit(service)
+    assert await asyncio.wait_for(sleep.started.wait(), timeout=5)
+
+    # The wait outlasts several leases: every pass heartbeats the job, so nothing claims or
+    # sweeps it, and its upload stays.
+    for _ in range(3):
+        clock.advance(LEASE_SECONDS * 2)
+        assert await maintenance.run_once() == (1, 0, 0)
+    waiting = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert waiting.status is JobStatus.RUNNING
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is not None
+
+    await service.aclose()
+
+
+async def test_a_crash_during_the_retry_wait_is_resumed_by_the_next_process():
+    clock = Clock()
+    blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(clock=clock, uploads=blobs)
+    sleep = BlockingSleep()
+    first, _ = _durable_service(
+        jobs, blobs, ScriptedEmbeddings("timeout", failures=100), sleep=sleep
+    )
+
+    job = await _submit(first)
+    assert await asyncio.wait_for(sleep.started.wait(), timeout=5)
+    await first.aclose()  # the process stops mid-wait: the job is left for recovery
+    left = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert left.status is JobStatus.RUNNING
+    assert left.error is None
+
+    # A new process over the same database: once the lease lapses it claims and resumes the job
+    # with a fresh attempt budget, and the job completes.
+    second, vectors = _durable_service(jobs, blobs, HashingEmbeddings())
+    maintenance = _maintenance(jobs, second)
+    clock.advance(LEASE_SECONDS + 1)
+    assert await maintenance.run_once() == (0, 1, 0)
+    await second.wait_idle()
+
+    done = await jobs.get(ALICE.tenant_id, job.job_id)
+    assert done.status is JobStatus.COMPLETED
+    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
+    assert await blobs.get(ALICE.tenant_id, job.job_id) is None
+
+
+async def test_a_plain_error_logs_its_class_at_error_and_its_text_only_at_debug(caplog):
+    caplog.set_level(logging.DEBUG, logger="rag_harness_service")
+    caplog.set_level(logging.DEBUG)
+    canary = "canary-document-text-42"
+    vectors = FlakyVectors(ValueError(canary), failures=100)
+    service, _ = _build_with(vectors, sleep=RecordingSleep())
+
+    job = await _submit(service)
+    await service.wait_idle()
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any(job.job_id in r.getMessage() and "ValueError" in r.getMessage() for r in errors)
+    for record in errors:
+        assert canary not in caplog.handler.format(record)
+    assert any(
+        r.levelno == logging.DEBUG and r.exc_info and canary in caplog.handler.format(r)
+        for r in caplog.records
+    )

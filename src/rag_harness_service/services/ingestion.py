@@ -351,13 +351,15 @@ class IngestionService:
             )
             logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
         else:
+            # A parser or database error's text can quote the document, so the ERROR line carries
+            # the class name only; the traceback stays at DEBUG, as for a ServiceError.
             logger.error(
                 "ingest job %s failed (upstream kind=%s, %s)",
                 job.job_id,
                 describe_upstream_error(exc)["kind"],
                 type(exc).__name__,
-                exc_info=exc,
             )
+            logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
 
     async def _ingest_with_retry(
         self,
@@ -368,9 +370,12 @@ class IngestionService:
         embedding_model: str,
     ) -> int:
         """Run `_ingest` up to `ingest_retry_max_attempts` times, re-running the whole job after a
-        transient upstream failure. The slot (`self._slots`) is held across the wait on purpose: it
-        keeps the tenant's concurrency honest while the job is still active. Cancellation during the
-        sleep propagates (and `_run` marks the job failed exactly as for any other cancel)."""
+        transient failure. The slot (`self._slots`) is held across the wait on purpose: it keeps the
+        tenant's concurrency honest while the job is still active, and the job stays in
+        `active_job_keys`, so its lease is heartbeated through the wait. Cancellation during the
+        sleep propagates, and `_run` leaves the job for recovery like any other cancel; a resumed
+        job starts a fresh attempt budget, so one upload gets at most
+        `(ingest_max_recoveries + 1) * ingest_retry_max_attempts` attempts."""
         settings = self._settings
         max_attempts = settings.ingest_retry_max_attempts
         attempt = 1

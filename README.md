@@ -267,8 +267,20 @@ resumed from the stored bytes, at most `INGEST_MAX_RECOVERIES` times, `INGEST_RE
 pass. The resumed job runs with the submitter's clearance and roles as of submit time. Only a job
 without stored bytes, or one that has used its recoveries, is marked failed
 (`INGEST_INTERRUPTED`, once 1.5 times the lease has passed, so a job that turns stale while a pass
-is resuming others is claimed next time rather than failed); the client then resubmits, which is idempotent for the default
-content-hash `doc_id`.
+is resuming others is claimed next time rather than failed); the client then resubmits, which is
+idempotent for the default content-hash `doc_id`.
+
+**Retry.** Within one run, a transient failure re-runs the whole job, up to
+`INGEST_RETRY_MAX_ATTEMPTS` attempts with exponential backoff and jitter
+(`INGEST_RETRY_BASE_SECONDS` doubling, capped at `INGEST_RETRY_MAX_SECONDS`). Transient means a
+model call that timed out, could not connect, was throttled, got a 5xx or hit an open breaker, or a
+database blip (a lost connection, a serialization failure or deadlock, an admin shutdown, a
+statement timeout, no free pool connection; decided by SQLSTATE class). Anything else, such as an
+unsupported file, a rejected request or a constraint violation, fails at once. The job stays
+`running` while it waits, so its lease is kept; there is no separate `retrying` status, and the
+attempt count appears only in the log and in a failed job's error (`after N attempts`). A resumed
+job starts a fresh attempt budget, so one upload gets at most
+`(INGEST_MAX_RECOVERIES + 1) * INGEST_RETRY_MAX_ATTEMPTS` attempts.
 Per-thread locks are per process, so **run exactly one app replica** (or use sticky routing by
 thread) until a cross-replica design exists. If you scale out, keep the connection budget:
 `replicas * (DB_POOL_MAX_SIZE + CHECKPOINT_POOL_MAX_SIZE) + 10 <= max_connections` (100 in the
