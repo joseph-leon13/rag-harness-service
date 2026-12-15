@@ -45,6 +45,12 @@ touching service code.
   and model ids inside the service.
 - **Call providers directly.** One SDK per provider in the app, credentials in the app, and no
   single place to enforce which models and routes are allowed.
+- **LiteLLM in process (its SDK or its `Router`).** The same provider adapters without a separate
+  service, but the credentials and model ids move back into the app, and there is no shared key,
+  budget or spend log across processes. It removes the boundary this decision exists to create.
+- **Discover the model catalog from the Gateway at startup.** It would keep per-call model lookups
+  in the service, but the catalog it rebuilds is the one being deleted, and it depends on
+  `/model/info`, which the service's scoped key cannot read (403, checked on 2026-12-14).
 - **A different gateway.** LiteLLM was chosen because it covers local OpenAI-compatible servers and
   cloud providers behind one API, with virtual keys and budgets. This is a judgment about fit, not a
   comparison that was run; the seam is one client and one URL, so replacing the Gateway later is a

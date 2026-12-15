@@ -1,5 +1,7 @@
 # rag-harness-service
 
+[![CI](https://github.com/joseph-leon13/rag-harness-service/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/joseph-leon13/rag-harness-service/actions/workflows/ci.yml)
+
 A multi-tenant retrieval-augmented question-answering service: FastAPI in front, a LangGraph
 harness behind it, and a single model path: every chat and embedding call goes through a LiteLLM
 Gateway by alias ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)). The Gateway
@@ -145,6 +147,12 @@ Postgres-marked tests; the migration step is done by the tests themselves.
 ## Run with Docker
 
 Prerequisites: Docker with Compose v2.24 or newer (`env_file` with `required: false`), and `uv`.
+
+**You bring the models.** Every model call goes through the Gateway, so nothing answers until the
+Gateway has an upstream. The default config expects OpenAI-compatible servers you run (a chat model
+and an embedding model; see `gateway.env.example`). To use a cloud provider instead, adapt
+`docker/litellm/config.bedrock.example.yaml` with your own credentials; that example is untested.
+There is no keyless demo path yet.
 Everything runs under the fixed Compose project name `rag-harness`; the volumes are
 `rag-harness-pgdata` and `rag-harness-gwdata`, and the networks `rag-harness-backend`,
 `rag-harness-gatewayfront` and `rag-harness-gatewaydb`.
