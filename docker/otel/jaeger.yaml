@@ -1,0 +1,55 @@
+# Jaeger v2 as the trace viewer: OTLP in (gRPC, from the collector only), traces kept in memory,
+# the query UI on 16686. Trimmed from the image's all-in-one config: no Jaeger, Zipkin or
+# remote-sampling endpoints, no MCP endpoint, no expvar or zpages, no self-metrics endpoint.
+# Traces are lost on restart (development viewer, not storage).
+
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      service.name: jaeger
+    metrics:
+      level: none
+    # Jaeger traces its own UI requests (raw paths, client addresses) straight into its storage,
+    # past the collector. `traces: level: none` here does NOT stop that (checked live); the
+    # compose environment sets OTEL_TRACES_SAMPLER=always_off, which does.
+    logs:
+      level: info
+
+extensions:
+  jaeger_query:
+    storage:
+      traces: memstore
+    http:
+      endpoint: 0.0.0.0:16686
+    grpc:
+      endpoint: 127.0.0.1:16685
+
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          max_traces: 10000
+
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch: {}
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore

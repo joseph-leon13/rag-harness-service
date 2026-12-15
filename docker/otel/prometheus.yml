@@ -1,0 +1,15 @@
+# Prometheus as the metrics store: it receives OTLP from the collector (started with
+# --web.enable-otlp-receiver) and scrapes nothing. Data lives on a tmpfs and is lost on restart.
+
+global:
+  evaluation_interval: 1m
+
+storage:
+  tsdb:
+    out_of_order_time_window: 30m
+
+otlp:
+  promote_resource_attributes:
+    - service.name
+
+scrape_configs: []

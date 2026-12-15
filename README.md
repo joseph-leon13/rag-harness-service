@@ -28,7 +28,7 @@ What is built today, and what is planned:
 | Schema managed by Alembic, with drift gates ([ADR 0001](docs/adr/0001-alembic-and-sqlalchemy-core.md)) | Built |
 | One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; run end to end against local models, two checklist items open (see the ADR) |
 | Durable uploads: resume after a crash, retry of transient failures | Built |
-| OpenTelemetry traces and metrics | Built in the service; the collector, trace viewer and metrics store in Compose are next |
+| OpenTelemetry traces and metrics, with a collector, trace viewer and metrics store in Compose | Built |
 | Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
 
@@ -88,9 +88,9 @@ flowchart LR
 
 The Gateway and the alias-only model path are built (see "Model gateway" below) and have run end
 to end against free local models; published numbers are meant to come from cloud models, and every
-benchmark result must record which model produced it. The service emits OpenTelemetry traces and
-metrics (see "Telemetry"); the collector and viewers in Compose, and the Gateway's own spans, are
-the next step.
+benchmark result must record which model produced it. The service and the Gateway emit
+OpenTelemetry traces and metrics to a collector in Compose, viewed in Jaeger and Prometheus (see
+"Telemetry").
 
 ### Results
 
@@ -169,11 +169,27 @@ curl -fsS 127.0.0.1:58000/api/v1/health
 curl -fsS 127.0.0.1:58000/api/v1/ready
 ```
 
-Profiles: `test` starts only the database (what the Postgres tests use); `gateway` starts the
-Gateway alone (`gateway-db`, `gateway`, `gateway-bootstrap`; what the smoke tests use); `dev`
-starts everything. Published ports are bound to `127.0.0.1` only: Postgres on `55432`, the app on
-`58000`, the Gateway on `54000`. Put a TLS-terminating proxy in front for anything else. The
-Gateway is reached over plain `http` on a private Compose network, so that hop is not encrypted.
+Profiles:
+
+- `test` starts only the database (what the Postgres tests use).
+- `gateway` starts the Gateway alone: `gateway-db`, `gateway` and `gateway-bootstrap`, which is
+  what the smoke tests use. Run this way, the Gateway logs that it cannot reach the collector; its
+  requests are not affected.
+- `observability` starts the telemetry stack: `otel-collector`, `jaeger` and `prometheus`.
+- `dev` starts everything.
+
+Published ports are bound to `127.0.0.1` only:
+
+| Service | Port |
+| --- | --- |
+| Postgres | `55432` |
+| App | `58000` |
+| Gateway | `54000` |
+| Jaeger UI | `56686` |
+| Prometheus | `59090` |
+
+Put a TLS-terminating proxy in front for anything else. The Gateway and the collector are reached
+over plain `http` on private Compose networks, so those hops are not encrypted.
 
 **Migrations are an explicit step.** `rag-migrate` (the `migrate` service; `rag-migrate --check`
 exits 1 if anything is pending) applies the Alembic revisions in
@@ -455,10 +471,23 @@ changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag tu
 ## Telemetry
 
 The service emits OpenTelemetry traces and metrics, exported over OTLP/HTTP to
-`TELEMETRY_OTLP_ENDPOINT` when it is set (nothing is exported otherwise). The endpoint, service
-name and recording options come from Settings. The OTLP exporter still honours
-`OTEL_EXPORTER_OTLP_HEADERS` (collector authentication); no other `OTEL_*` variable changes what is
-recorded, and the ones that would copy content are refused (below).
+`TELEMETRY_OTLP_ENDPOINT` when it is set (nothing is exported otherwise). In Compose, the app and
+the Gateway both send to `otel-collector`. The collector forwards traces to Jaeger
+(`http://127.0.0.1:56686`) and metrics to Prometheus (`http://127.0.0.1:59090`).
+
+- **Network.** The app and the Gateway can reach only the collector, and only the collector can
+  reach Jaeger and Prometheus, so nothing gets to the viewers without passing its filters. Both of
+  those networks are internal, with no route out. Jaeger and Prometheus also share a third network
+  that exists only to publish their UIs on loopback. That one is not internal, so they could reach
+  the internet; neither is configured to.
+- **Storage.** Traces and metrics are kept in memory (on a tmpfs for Prometheus) and are lost on
+  restart.
+- **Connected traces.** The Gateway's spans join the app's traces: model calls carry a W3C
+  `traceparent`.
+
+The app's endpoint, service name and recording options come from Settings. Its OTLP exporter still
+honours `OTEL_EXPORTER_OTLP_HEADERS` (collector authentication); no other `OTEL_*` variable changes
+what it records, and the ones that would copy content are refused (below).
 
 - **Traces.** One server span per request (FastAPI's built-in support; health checks excluded), a
   span per database statement (psycopg) and per model HTTP call (the SDK's httpx2 clients), plus
@@ -502,6 +531,30 @@ answer, document or tenant text.
 
   They fail if any exported span name, attribute, event, status, link, resource or metric label
   contains the marker text.
+
+**The collector is the second line, and the Gateway's only one.** The Gateway's `otel` callback
+records prompts and responses by default. It runs with `turn_off_message_logging: true` and
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT`, but its error spans still carry
+error text and tracebacks as attributes. So the collector (`docker/otel/collector.yaml`):
+
+- drops every span event;
+- blanks every status message;
+- keeps only allow-listed attribute keys on spans, metric data points and resources. These are the
+  app's keys, structural HTTP and database fields, and the Gateway's model and token-count fields;
+  never URLs, messages or error text.
+
+**Jaeger** would otherwise trace its own UI requests (raw paths, client addresses) straight into
+its storage; it runs with `OTEL_TRACES_SAMPLER=always_off`, which stops that (its config file's
+tracing level does not). It also runs without its MCP, sampling and Zipkin endpoints.
+**Prometheus** scrapes nothing; it only receives from the collector.
+
+Tests pin the collector's pipelines and allow-list, the Jaeger extensions and the Gateway switches.
+The allow-list is also checked against the app's own keys, so the two cannot drift apart.
+
+A live check runs against the running stack with `pytest -m observability`
+(`tests/gateway/test_gateway_observability_live.py`; needs the `dev` profile up). It sends a
+unique marker through the Gateway, then searches Jaeger and Prometheus for it. It also checks that
+Jaeger holds no spans of its own and that every exported attribute is on the collector's list.
 
 ## Security notes
 

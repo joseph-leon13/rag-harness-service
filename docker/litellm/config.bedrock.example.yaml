@@ -31,6 +31,8 @@ litellm_settings:
   num_retries: 0
   set_verbose: false
   json_logs: true
+  callbacks: ["otel"]
+  turn_off_message_logging: true
 
 router_settings:
   num_retries: 0

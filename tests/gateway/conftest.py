@@ -26,6 +26,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for marker, reason in (
         ("gateway", "live Gateway smoke test: run with -m gateway"),
         ("upstream", "real-model smoke test: start the models, then run with -m upstream"),
+        (
+            "observability",
+            "live telemetry check: start the dev profile, then run with -m observability",
+        ),
     ):
         if gateway_marker_selected(markexpr, marker):
             continue

@@ -44,6 +44,12 @@ litellm_settings:
   num_retries: 0 # one retry layer: the service client (ADR 0002); also set under router_settings
   set_verbose: false # a verbose Gateway prints prompts
   json_logs: true
+  # OpenTelemetry to the collector (endpoint and protocol from the compose environment). The
+  # callback records prompts and responses by default; this switch forces it to record no message
+  # content, for this and every other callback. The collector still drops events, status messages
+  # and every attribute off its allow-list, because the Gateway's error spans carry error text.
+  callbacks: ["otel"]
+  turn_off_message_logging: true
 
 router_settings:
   num_retries: 0 # precedence against litellm_settings.num_retries is undocumented: set both

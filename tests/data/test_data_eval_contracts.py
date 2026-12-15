@@ -325,6 +325,7 @@ def test_pyproject_pins_runtime_dependencies_exactly_and_registers_the_eval_entr
         "beir",
         "gateway",
         "upstream",
+        "observability",
     }
 
 

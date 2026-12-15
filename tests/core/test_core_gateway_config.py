@@ -38,7 +38,14 @@ EMBEDDING_ENDPOINTS = ["/v1/embeddings"]
 ALLOWED_PARAMS = {"model", "api_base", "api_key", "aws_region_name", "dimensions"}
 REFERENCE_ONLY_PARAMS = {"api_base", "api_key", "aws_region_name"}
 ALLOWED_TOP_LEVEL = {"model_list", "litellm_settings", "router_settings", "general_settings"}
-ALLOWED_LITELLM_SETTINGS = {"request_timeout", "num_retries", "set_verbose", "json_logs"}
+ALLOWED_LITELLM_SETTINGS = {
+    "request_timeout",
+    "num_retries",
+    "set_verbose",
+    "json_logs",
+    "callbacks",
+    "turn_off_message_logging",
+}
 ALLOWED_ROUTER_SETTINGS = {"num_retries"}
 ALLOWED_GENERAL_SETTINGS = {
     "master_key",
@@ -198,6 +205,12 @@ def lint_settings_blocks(config: dict[str, Any]) -> list[str]:
         )
     if litellm.get("json_logs") is not True:
         out.append("litellm_settings.json_logs must be true")
+    # The `otel` callback is the only callback (anything else could ship requests elsewhere), and
+    # it records prompts and responses unless message logging is off.
+    if litellm.get("callbacks") != ["otel"]:
+        out.append('litellm_settings.callbacks must be exactly ["otel"]')
+    if litellm.get("turn_off_message_logging") is not True:
+        out.append("litellm_settings.turn_off_message_logging must be true (no prompts in spans)")
     if litellm.get("num_retries") != 0 or isinstance(litellm.get("num_retries"), bool):
         out.append("litellm_settings.num_retries must be 0 (one retry layer: the service client)")
     if set(router) - ALLOWED_ROUTER_SETTINGS:
@@ -348,6 +361,14 @@ def mutated(change) -> dict[str, Any]:
         (lambda d: d["general_settings"].update(include_call_id_in_error_body=False), "call_id"),
         (lambda d: d["general_settings"].update(some_new_switch=True), "allowlist"),
         (lambda d: d["litellm_settings"].update(set_verbose=True), "set_verbose"),
+        (lambda d: d["litellm_settings"].pop("turn_off_message_logging"), "message_logging"),
+        (
+            lambda d: d["litellm_settings"].update(turn_off_message_logging=False),
+            "message_logging",
+        ),
+        (lambda d: d["litellm_settings"].update(callbacks=["otel", "langfuse"]), "callbacks"),
+        (lambda d: d["litellm_settings"].update(callbacks="otel"), "callbacks"),
+        (lambda d: d["litellm_settings"].pop("callbacks"), "callbacks"),
         (lambda d: d["litellm_settings"].update(num_retries=2), "num_retries"),
         (lambda d: d["router_settings"].update(num_retries=1), "router_settings.num_retries"),
         (lambda d: d["litellm_settings"].update(request_timeout=60), "request_timeout"),

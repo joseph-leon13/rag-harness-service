@@ -36,9 +36,18 @@ def test_every_published_port_is_loopback_only_and_no_host_networking():
     assert {"127.0.0.1:58000:8000", "127.0.0.1:55432:5432", "127.0.0.1:54000:4000"} <= {
         str(p) for p in published
     }
-    # Only these three services publish anything: the Gateway database and the bootstrap never do.
-    assert {name for name, svc in SERVICES.items() if svc.get("ports")} == {"db", "app", "gateway"}
+    # Only these services publish anything: the Gateway database, the bootstrap and the collector
+    # never do; the two telemetry viewers publish their UI only.
+    assert {name for name, svc in SERVICES.items() if svc.get("ports")} == {
+        "db",
+        "app",
+        "gateway",
+        "jaeger",
+        "prometheus",
+    }
     assert SERVICES["gateway"]["ports"] == ["127.0.0.1:54000:4000"]
+    assert SERVICES["jaeger"]["ports"] == ["127.0.0.1:56686:16686"]
+    assert SERVICES["prometheus"]["ports"] == ["127.0.0.1:59090:9090"]
     assert all(svc.get("network_mode") != "host" for svc in SERVICES.values())
     assert all("privileged" not in svc for svc in SERVICES.values())
 
@@ -325,9 +334,9 @@ def test_gatewaydb_isolation():
     on_gatewaydb = {n for n, svc in SERVICES.items() if "gatewaydb" in svc.get("networks", [])}
     assert on_gatewaydb == {"gateway", "gateway-db"}
     assert set(SERVICES["gateway-db"]["networks"]) == {"gatewaydb"}
-    assert set(SERVICES["gateway"]["networks"]) == {"gatewayfront", "gatewaydb"}
+    assert set(SERVICES["gateway"]["networks"]) == {"gatewayfront", "gatewaydb", "telemetry"}
     assert SERVICES["gateway-bootstrap"]["networks"] == ["gatewayfront"]
-    assert set(SERVICES["app"]["networks"]) == {"backend", "gatewayfront"}
+    assert set(SERVICES["app"]["networks"]) == {"backend", "gatewayfront", "telemetry"}
     for name in ("db", "migrate"):
         assert SERVICES[name]["networks"] == ["backend"], name
     assert COMPOSE["networks"]["gatewayfront"]["name"] == "rag-harness-gatewayfront"
@@ -428,15 +437,27 @@ def reachability() -> dict[str, set[str]]:
 def test_the_reachability_graph_is_exactly_the_intended_one():
     # The Gateway can reach neither the tenant database nor the migrator; the app cannot reach the
     # Gateway's database; the bootstrap talks to the Gateway only.
+    # Telemetry: the app and the Gateway reach the collector only; only the collector reaches
+    # the viewers, so nothing can write to them past its filters. The viewers also share a
+    # UI-only network with each other (it exists to publish their ports).
     assert reachability() == {
         "db": {"migrate", "app"},
         "migrate": {"db", "app"},
-        "app": {"db", "migrate", "gateway", "gateway-bootstrap"},
-        "gateway": {"app", "gateway-bootstrap", "gateway-db"},
+        "app": {"db", "migrate", "gateway", "gateway-bootstrap", "otel-collector"},
+        "gateway": {"app", "gateway-bootstrap", "gateway-db", "otel-collector"},
         "gateway-bootstrap": {"app", "gateway"},
         "gateway-db": {"gateway"},
+        "otel-collector": {"app", "gateway", "jaeger", "prometheus"},
+        "jaeger": {"otel-collector", "prometheus"},
+        "prometheus": {"otel-collector", "jaeger"},
     }
     assert "backend" not in SERVICES["gateway"]["networks"]
+    networks = COMPOSE["networks"]
+    assert networks["telemetry"] == {"name": "rag-harness-telemetry", "internal": True}
+    assert networks["telemetrystore"] == {"name": "rag-harness-telemetry-store", "internal": True}
+    on_ui = {n for n, svc in SERVICES.items() if "telemetryui" in svc.get("networks", [])}
+    assert on_ui == {"jaeger", "prometheus"}
+    assert SERVICES["otel-collector"]["networks"] == ["telemetry", "telemetrystore"]
 
 
 def test_app_secret_sources_are_checked_not_only_targets():
@@ -605,7 +626,8 @@ def test_app_reaches_the_gateway_by_service_name_over_a_shared_network_not_a_hos
     assert str(url.port) in published  # the CONTAINER port (4000), not the host one (54000)
     assert url.port != 54000
     assert set(SERVICES["app"]["networks"]) & set(SERVICES["gateway"]["networks"]) == {
-        "gatewayfront"
+        "gatewayfront",
+        "telemetry",  # the internal telemetry network; the Gateway is reached on gatewayfront
     }
     assert "gateway_api_key" in {
         s if isinstance(s, str) else s["source"] for s in SERVICES["app"]["secrets"]
@@ -651,6 +673,9 @@ def test_the_exact_mounts_of_every_service():
         ],
         "gateway-bootstrap": ["./docker/litellm/keys.yaml:/etc/rag-gateway/keys.yaml:ro"],
         "app": [],
+        "otel-collector": ["./docker/otel/collector.yaml:/etc/otelcol/config.yaml:ro"],
+        "jaeger": ["./docker/otel/jaeger.yaml:/etc/jaeger/config.yaml:ro"],
+        "prometheus": ["./docker/otel/prometheus.yml:/etc/prometheus/prometheus.yml:ro"],
     }
 
 

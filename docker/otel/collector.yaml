@@ -1,0 +1,128 @@
+# OpenTelemetry Collector (contrib): the one place telemetry from the app and the Gateway goes.
+#
+# Content rule: ids, durations, counts and status only. The app already scrubs its own spans
+# (src/rag_harness_service/core/telemetry.py); the Gateway's spans are scrubbed only here. So this
+# pipeline is the Gateway's chokepoint and the app's second line:
+#   - every span event is dropped (exception messages and stack traces live in events);
+#   - every span status message is blanked;
+#   - only allow-listed attribute keys survive, on spans, metric data points and resources
+#     (the Gateway records error text and tracebacks as span attributes, so an allow-list, not a
+#     block-list, is the only safe default).
+# Exporters: Jaeger (traces) and Prometheus (metrics) on the internal telemetry network only.
+# A test pins the receivers, processors, exporters and the allow-list.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 50
+
+  filter/drop_span_events:
+    error_mode: ignore
+    traces:
+      spanevent:
+        - "true"
+
+  transform/clear_status_message:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.status.message, "")
+
+  redaction/allow_list:
+    allow_all_keys: false
+    summary: silent
+    allowed_keys:
+      # resource
+      - service.name
+      - service.version
+      - telemetry.sdk.name
+      - telemetry.sdk.language
+      - telemetry.sdk.version
+      # the app's own span keys (ids, counts, enums; see core/telemetry.py SERVICE_SPAN_KEYS)
+      - tenant_id
+      - thread_id
+      - origin
+      - outcome
+      - streaming
+      - top_k
+      - chunks
+      - stale_chunks
+      - redactions
+      - alias
+      - cited
+      - unknown_citations
+      - verified
+      - job_id
+      # the app's metric labels
+      - kind
+      - what
+      # structural HTTP and database attributes (never url.path, url.query or url.full)
+      - http.request.method
+      - http.response.status_code
+      - http.route
+      - url.scheme
+      - server.address
+      - server.port
+      - network.protocol.name
+      - network.protocol.version
+      - error.type
+      - db.system
+      - db.system.name
+      - db.name
+      - db.namespace
+      - db.operation.name
+      - db.statement
+      - db.query.text
+      - http.method
+      - http.status_code
+      - http.scheme
+      # the Gateway's model and usage attributes (never messages, prompts or error text)
+      - gen_ai.operation.name
+      - gen_ai.system
+      - gen_ai.provider.name
+      - gen_ai.request.model
+      - gen_ai.response.model
+      - gen_ai.usage.input_tokens
+      - gen_ai.usage.output_tokens
+      - gen_ai.usage.total_tokens
+      # the Gateway's token-usage metric splits input and output by this label
+      - gen_ai.token.type
+
+  batch: {}
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  otlp_http/prometheus:
+    metrics_endpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+    tls:
+      insecure: true
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors:
+        - memory_limiter
+        - filter/drop_span_events
+        - transform/clear_status_message
+        - redaction/allow_list
+        - batch
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, redaction/allow_list, batch]
+      exporters: [otlp_http/prometheus]

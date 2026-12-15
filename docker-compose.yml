@@ -2,7 +2,9 @@
 # host. Postgres on 127.0.0.1:55432 only; the app on 127.0.0.1:58000 only; the Gateway on
 # 127.0.0.1:54000 only.
 # Profiles: test = db only; gateway = gateway-db + gateway + gateway-bootstrap (the Gateway alone);
-# dev = everything: db + migrate (one-shot) + gateway services + app.
+# observability = otel-collector + jaeger + prometheus; dev = everything: db + migrate (one-shot) +
+# gateway services + observability services + app. Jaeger's UI on 127.0.0.1:56686 and Prometheus on
+# 127.0.0.1:59090 only.
 name: rag-harness
 
 services:
@@ -119,6 +121,14 @@ services:
       # lists to the environment block above and to every os.environ/ reference in the config.
       GATEWAY_FILE_ENV: LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD CHAT_API_KEY EMBEDDING_API_KEY
       GATEWAY_REQUIRED_ENV: LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD DATABASE_HOST DATABASE_USERNAME DATABASE_NAME CHAT_API_BASE CHAT_API_KEY EMBEDDING_API_BASE EMBEDDING_API_KEY
+      # OpenTelemetry (the `otel` callback in config.yaml) to the collector on the internal
+      # telemetry network. Always set: without an endpoint the callback prints spans to stdout.
+      # Message content is off here and in config.yaml; the collector filters the rest.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_SERVICE_NAME: rag-harness-gateway
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: NO_CONTENT
+      LITELLM_OTEL_INTEGRATION_ENABLE_METRICS: "true"
     secrets:
       - gateway_master_key
       - gateway_salt_key
@@ -153,7 +163,7 @@ services:
       timeout: 6s
       retries: 6
       start_period: 60s # first boot creates the schema
-    networks: [gatewayfront, gatewaydb]
+    networks: [gatewayfront, gatewaydb, telemetry]
     restart: unless-stopped
 
   gateway-bootstrap:
@@ -196,6 +206,8 @@ services:
       # published 127.0.0.1:54000, which is a host mapping the app cannot and must not use). The
       # key arrives as the gateway_api_key secret; the app starts only after `verify` accepts both.
       GATEWAY_BASE_URL: http://gateway:4000/v1
+      # Traces and metrics to the collector (OTLP/HTTP; the app scrubs before export).
+      TELEMETRY_OTLP_ENDPOINT: http://otel-collector:4318
     secrets:
       - {source: rag_app_password, target: database_password}
       - {source: jwt_secret, target: jwt_secret}
@@ -206,6 +218,7 @@ services:
       migrate: {condition: service_completed_successfully}
       gateway: {condition: service_healthy}
       gateway-bootstrap: {condition: service_completed_successfully}
+      otel-collector: {condition: service_started} # export failures never block a request
     read_only: true
     tmpfs: ["/tmp:size=256m,mode=1777"] # Starlette spools uploads over 1 MB to /tmp
     cap_drop: [ALL]
@@ -217,7 +230,68 @@ services:
       retries: 3
       start_period: 20s
     stop_grace_period: 30s # above uvicorn's --timeout-graceful-shutdown 20
-    networks: [backend, gatewayfront]
+    networks: [backend, gatewayfront, telemetry]
+    restart: unless-stopped
+
+  otel-collector:
+    # OpenTelemetry Collector (contrib, for the redaction processor), pinned by tag AND multi-arch
+    # INDEX digest. Resolved 2026-12-14 with `docker buildx imagetools inspect`. Apache-2.0.
+    # It receives OTLP/HTTP from the app and the Gateway, drops content (docker/otel/collector.yaml)
+    # and forwards to jaeger and prometheus. It runs as a non-root user from the image.
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    profiles: [dev, observability]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./docker/otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      jaeger: {condition: service_started}
+      prometheus: {condition: service_started}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [telemetry, telemetrystore]
+    restart: unless-stopped
+
+  jaeger:
+    # Jaeger v2 (trace viewer), pinned by tag AND multi-arch INDEX digest. Resolved 2026-12-14.
+    # Apache-2.0. Traces in memory only (docker/otel/jaeger.yaml); UI on 127.0.0.1:56686.
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    profiles: [dev, observability]
+    command: ["--config=/etc/jaeger/config.yaml"]
+    volumes:
+      - ./docker/otel/jaeger.yaml:/etc/jaeger/config.yaml:ro
+    ports: ["127.0.0.1:56686:16686"]
+    # Its own UI requests would otherwise be traced into its storage, past the collector.
+    environment:
+      OTEL_TRACES_SAMPLER: always_off
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    networks: [telemetrystore, telemetryui]
+    restart: unless-stopped
+
+  prometheus:
+    # Prometheus (metrics store), pinned by tag AND multi-arch INDEX digest. Resolved 2026-12-14.
+    # Apache-2.0. Receives OTLP from the collector only and scrapes nothing; data on a tmpfs.
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: [dev, observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --web.enable-otlp-receiver
+    volumes:
+      - ./docker/otel/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["127.0.0.1:59090:9090"]
+    read_only: true
+    tmpfs: ["/prometheus:size=512m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    networks: [telemetrystore, telemetryui]
     restart: unless-stopped
 
 volumes:
@@ -231,6 +305,16 @@ networks:
   # with `db`, so it cannot reach the tenant database; the app cannot reach gateway-db.
   gatewayfront: {name: rag-harness-gatewayfront} # carries gateway, gateway-bootstrap and app
   gatewaydb: {name: rag-harness-gatewaydb, internal: true} # gateway and gateway-db only
+  # Telemetry: the app and the Gateway reach otel-collector only (telemetry); only the collector
+  # reaches jaeger and prometheus (telemetrystore), so nothing reaches the viewers without passing
+  # the collector's filters. Both internal: no route out.
+  telemetry: {name: rag-harness-telemetry, internal: true}
+  telemetrystore: {name: rag-harness-telemetry-store, internal: true}
+  # Docker publishes no port of a container that is only on internal networks, so the two viewers
+  # also join this one, which nothing else is on. It is NOT internal: the viewers could reach out.
+  # Neither is configured to: Jaeger runs without its MCP, sampling or Zipkin endpoints and with
+  # self-tracing off; Prometheus scrapes nothing.
+  telemetryui: {name: rag-harness-telemetry-ui}
 
 secrets:
   postgres_superuser_password: {file: ./secrets/postgres_superuser_password}
