@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
+MAX_DRAIN_BYTES = 8 * 1024 * 1024  # an oversize body up to this is read and discarded
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -96,6 +97,17 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
     def _read_body(self) -> Any:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length > MAX_BODY_BYTES:
+            # Read and discard the body before answering. Replying first and closing while the
+            # client is still sending makes the client see a broken pipe instead of the 413.
+            # Bodies past the drain cap are not read; the connection is closed after the reply.
+            if length <= MAX_DRAIN_BYTES:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 64 * 1024))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            self.close_connection = True
             self._send_error(413, "request body too large")
             return None
         raw = self.rfile.read(length) if length else b""
