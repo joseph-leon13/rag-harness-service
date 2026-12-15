@@ -36,7 +36,12 @@ from rag_harness_service.core.exceptions import (
     UnknownModelAliasError,
 )
 from rag_harness_service.core.flags import FlagName
-from rag_harness_service.core.observability import log_span, new_trace_id, trace_scope
+from rag_harness_service.core.observability import (
+    log_span,
+    new_trace_id,
+    telemetry_span,
+    trace_scope,
+)
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.harness.context import (
@@ -172,6 +177,7 @@ class RagService:
             trace_scope(trace_id),
             log_span(
                 "rag.turn",
+                trace_id=trace_id,
                 tenant_id=identity.tenant_id,
                 thread_id=thread_id,
                 origin=origin,
@@ -206,6 +212,7 @@ class RagService:
                     trace_scope(trace_id),
                     log_span(
                         "rag.turn",
+                        trace_id=trace_id,
                         tenant_id=identity.tenant_id,
                         thread_id=thread_id,
                         origin=origin,
@@ -398,7 +405,9 @@ class RagService:
     def _turn_input(
         self, *, question: str, alias: str, skill: str | None, origin: Literal["api", "eval"]
     ) -> dict[str, Any]:
-        redaction = redact_pii(question)
+        with telemetry_span("rag.redact") as span:
+            redaction = redact_pii(question)
+            span["redactions"] = sum(redaction.counts.values())
         modes: list[str] = []
         if redaction.redacted:
             modes.append(ExecutionMode.PII_REDACTED.value)
@@ -588,7 +597,8 @@ class RagService:
         self, identity: Identity, question: str, *, top_k: int | None = None
     ) -> list[RetrievedChunk]:
         redacted = redact_pii(question).text
-        with trace_scope(new_trace_id()):
+        trace_id = new_trace_id()
+        with trace_scope(trace_id), telemetry_span("rag.retrieve_only", trace_id=trace_id):
             return await retrieve_chunks(
                 self._deps,
                 identity,

@@ -28,10 +28,12 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
+from opentelemetry.instrumentation.httpx import HTTPX2ClientInstrumentor
 from pydantic import SecretStr
 
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import ConfigurationError
+from rag_harness_service.core.telemetry import Telemetry
 from rag_harness_service.core.tracing_guard import enforce_tracing_off
 from rag_harness_service.gateway.hooks import (
     make_async_request_hook,
@@ -126,6 +128,18 @@ class GatewayModelProvider:
             required_aliases,
             transport=self._verify_transport,
         )
+
+    def instrument_http(self, telemetry: Telemetry) -> None:
+        """Trace every model HTTP call (one client span each, W3C `traceparent` sent to the
+        Gateway so its spans join the trace). The SDK runs on httpx2, so the httpx2 instrumentor
+        is applied to these two clients directly; it records method, URL, status and duration,
+        never a body, and headers only if the environment asks (refused by the tracing guard)."""
+        for client in (self._http_client, self._http_async_client):
+            HTTPX2ClientInstrumentor.instrument_client(
+                client,
+                tracer_provider=telemetry.tracer_provider,
+                meter_provider=telemetry.meter_provider,
+            )
 
     async def aclose(self) -> None:
         """Closes the HTTP clients. Idempotent; call after every user of a model is done."""

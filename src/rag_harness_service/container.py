@@ -5,12 +5,15 @@ PostgresDatabase pool). The lifespan owns every resource's lifetime, in an order
 (see `create_app`).
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import FastAPI
+from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
 
 from rag_harness_service.api.errors import install_exception_handlers
 from rag_harness_service.api.v1.router import api_router
@@ -25,6 +28,12 @@ from rag_harness_service.core.observability import configure_logging
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import IdentityProvider
 from rag_harness_service.core.security.providers import build_identity_provider
+from rag_harness_service.core.telemetry import (
+    Telemetry,
+    activate,
+    build_telemetry,
+    deactivate,
+)
 from rag_harness_service.core.tracing_guard import enforce_tracing_off
 from rag_harness_service.gateway.client import GatewayModelProvider
 from rag_harness_service.gateway.types import ModelProvider
@@ -78,6 +87,7 @@ class Container:
     review: CandidateReviewService
     job_maintenance: JobMaintenance
     database: PostgresDatabase | None  # None under the in-memory backend; the lifespan opens it
+    telemetry: Telemetry
 
 
 def build_container(
@@ -85,14 +95,22 @@ def build_container(
     *,
     model_provider: ModelProvider | None = None,
     identity_provider: IdentityProvider | None = None,
+    telemetry: Telemetry | None = None,
 ) -> Container:
     """Wire everything that does not need an open pool or checkpointer. Tests inject the two
-    providers. Nothing here touches the network: a bad setting fails now; a bad database or
-    Gateway fails in the lifespan."""
+    providers and, for exporter-level tests, the telemetry. Nothing here touches the network: a
+    bad setting fails now; a bad database or Gateway fails in the lifespan."""
     enforce_tracing_off()  # every app, any provider: a tracer would ship prompts out
+    telemetry = telemetry or build_telemetry(
+        service_name=settings.telemetry_service_name,
+        otlp_endpoint=settings.telemetry_otlp_endpoint,
+    )
+    activate(telemetry)  # the span and metric helpers use this container's providers
     # The real provider needs GATEWAY_BASE_URL and GATEWAY_API_KEY and raises ConfigurationError
     # without them, in every environment. It does no I/O here; `verify` runs in the lifespan.
     models = model_provider or GatewayModelProvider(settings)
+    if telemetry.instrument_libraries and isinstance(models, GatewayModelProvider):
+        models.instrument_http(telemetry)
     breakers = BreakerRegistry(
         failure_threshold=settings.breaker_failure_threshold,
         reset_timeout_s=settings.breaker_reset_seconds,
@@ -142,7 +160,15 @@ def build_container(
             recovery_batch=settings.ingest_recovery_batch,
         ),
         database=repos.database,
+        telemetry=telemetry,
     )
+
+
+HEALTH_PATHS = frozenset({"/api/v1/health", "/api/v1/ready"})
+
+
+def _is_health_check(scope: Any) -> bool:
+    return scope.get("path") in HEALTH_PATHS
 
 
 def create_app(
@@ -150,6 +176,7 @@ def create_app(
     *,
     model_provider: ModelProvider | None = None,
     identity_provider: IdentityProvider | None = None,
+    telemetry: Telemetry | None = None,
 ) -> FastAPI:
     """Build the application. The container is built eagerly, so a bad configuration (for
     example a weak JWT secret outside development) fails here, not on the first request.
@@ -161,7 +188,10 @@ def create_app(
     resolved = settings or get_settings()
     configure_logging(resolved.log_level)
     container = build_container(
-        resolved, model_provider=model_provider, identity_provider=identity_provider
+        resolved,
+        model_provider=model_provider,
+        identity_provider=identity_provider,
+        telemetry=telemetry,
     )
 
     @asynccontextmanager
@@ -174,7 +204,22 @@ def create_app(
         #   3. the checkpointer pool
         #   4. the application pool
         #   5. models.aclose (the Gateway clients: nothing uses a model any more)
+        #   6. the psycopg instrumentation, then the telemetry flush (last: it records the rest)
         async with AsyncExitStack() as stack:
+            # Flushing may wait on a slow collector: off the event loop.
+            stack.push_async_callback(asyncio.to_thread, container.telemetry.shutdown)
+            stack.callback(deactivate, container.telemetry)
+            if container.telemetry.instrument_libraries:
+                # Before any pool opens: it wraps psycopg's connect. SQL text is recorded with its
+                # placeholders; bound parameters never are (capture_parameters stays off).
+                instrumentor = PsycopgInstrumentor()
+                instrumentor.instrument(
+                    tracer_provider=container.telemetry.tracer_provider,
+                    capture_parameters=False,
+                    enable_commenter=False,
+                    skip_dep_check=True,
+                )
+                stack.callback(instrumentor.uninstrument)
             stack.push_async_callback(container.models.aclose)
             if container.database is not None:
                 await container.database.open()
@@ -219,6 +264,19 @@ def create_app(
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
+        # FastAPI's own OpenTelemetry support: one server span and the request-duration metric per
+        # request, on this container's providers. No log records (they would carry exception text),
+        # no per-operation spans, no environment auto-configuration, health checks excluded.
+        telemetry={
+            "tracer_provider": container.telemetry.tracer_provider,
+            "meter_provider": container.telemetry.meter_provider,
+            "tracing": True,
+            "metrics": True,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+            "exclude": _is_health_check,
+        },
     )
     app.state.container = container
     install_exception_handlers(app)

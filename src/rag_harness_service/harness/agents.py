@@ -20,6 +20,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from rag_harness_service.core.exceptions import ConfigurationError, ServiceError
+from rag_harness_service.core.observability import telemetry_span
 from rag_harness_service.core.safety import verify_citations
 from rag_harness_service.core.text import find_nul, strip_nul_deep
 from rag_harness_service.gateway.embeddings import embedding_identity
@@ -232,14 +233,15 @@ def make_synthesize_node(deps: HarnessDeps):
             summary=state.get("summary"),
         )
         alias = state["model_alias"]
-        try:
-            model = deps.models.chat(alias, temperature=0.0)
-            breaker = deps.breakers.get(f"chat:{alias}")
-            response = await breaker.call(lambda: model.ainvoke(prompt))
-        except ServiceError:  # includes CircuitOpenError and unknown-alias errors
-            raise
-        except Exception as exc:
-            raise upstream_failure(exc, alias=alias, what="model call") from exc
+        with telemetry_span("rag.model_call", alias=alias, chunks=len(chunks)):
+            try:
+                model = deps.models.chat(alias, temperature=0.0)
+                breaker = deps.breakers.get(f"chat:{alias}")
+                response = await breaker.call(lambda: model.ainvoke(prompt))
+            except ServiceError:  # includes CircuitOpenError and unknown-alias errors
+                raise
+            except Exception as exc:
+                raise upstream_failure(exc, alias=alias, what="model call") from exc
 
         # Append the object the model returned: its id matches the streamed chunks, so the
         # messages-mode node-output emission is deduplicated instead of repeating the answer.
@@ -255,7 +257,11 @@ def make_synthesize_node(deps: HarnessDeps):
         if cleaned:
             answer_message = answer_message.model_copy(update=cleaned)
         answer = message_text(answer_message)
-        check = verify_citations(answer, {chunk["doc_id"] for chunk in chunks})
+        with telemetry_span("rag.citation_check") as span:
+            check = verify_citations(answer, {chunk["doc_id"] for chunk in chunks})
+            span["cited"] = len(check.cited_doc_ids)
+            span["unknown_citations"] = len(check.unknown_citations)
+            span["verified"] = check.verified
         return {
             "messages": [HumanMessage(content=question), answer_message],
             "answer": answer,

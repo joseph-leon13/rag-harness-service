@@ -26,6 +26,7 @@ async def make_rig() -> AsyncIterator[RigFactory]:
         chat: ScriptedChatModel | None = None,
         models: FakeModelProvider | None = None,
         raise_app_exceptions: bool = True,
+        telemetry: Any = None,
         **settings_overrides: Any,
     ) -> ApiRig:
         # Imported here so collecting a pure test (eval metrics) never loads the whole app.
@@ -33,7 +34,9 @@ async def make_rig() -> AsyncIterator[RigFactory]:
 
         default_chat = chat or ScriptedChatModel()
         provider = models or FakeModelProvider(default_chat=default_chat)
-        app = create_app(make_settings(**settings_overrides), model_provider=provider)
+        app = create_app(
+            make_settings(**settings_overrides), model_provider=provider, telemetry=telemetry
+        )
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()
         client = AsyncClient(

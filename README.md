@@ -28,7 +28,7 @@ What is built today, and what is planned:
 | Schema managed by Alembic, with drift gates ([ADR 0001](docs/adr/0001-alembic-and-sqlalchemy-core.md)) | Built |
 | One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; run end to end against local models, two checklist items open (see the ADR) |
 | Durable uploads: resume after a crash, retry of transient failures | Built |
-| OpenTelemetry traces and metrics | Planned |
+| OpenTelemetry traces and metrics | Built in the service; the collector, trace viewer and metrics store in Compose are next |
 | Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
 
@@ -86,10 +86,11 @@ flowchart LR
     GW[LiteLLM Gateway] -.-> OT
 ```
 
-The Gateway and the alias-only model path are built (see "Model gateway" below). Development is
-meant to run on free local models, with published numbers coming from cloud models and every result
-recording which model produced it; the cloud configuration is an untested example and nothing has
-run against a real model yet. Tracing and metrics are not built.
+The Gateway and the alias-only model path are built (see "Model gateway" below) and have run end
+to end against free local models; published numbers are meant to come from cloud models, and every
+benchmark result must record which model produced it. The service emits OpenTelemetry traces and
+metrics (see "Telemetry"); the collector and viewers in Compose, and the Gateway's own spans, are
+the next step.
 
 ### Results
 
@@ -450,6 +451,57 @@ chosen for the test embeddings, not for any production model. Before relying on 
 step, measure the score distribution of known-good and known-bad questions on your embedding
 model and set the threshold from that. Re-measure whenever the embedding model or its version
 changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag turns the step off.
+
+## Telemetry
+
+The service emits OpenTelemetry traces and metrics, exported over OTLP/HTTP to
+`TELEMETRY_OTLP_ENDPOINT` when it is set (nothing is exported otherwise). The endpoint, service
+name and recording options come from Settings. The OTLP exporter still honours
+`OTEL_EXPORTER_OTLP_HEADERS` (collector authentication); no other `OTEL_*` variable changes what is
+recorded, and the ones that would copy content are refused (below).
+
+- **Traces.** One server span per request (FastAPI's built-in support; health checks excluded), a
+  span per database statement (psycopg) and per model HTTP call (the SDK's httpx2 clients), plus
+  `rag.turn`, `rag.redact`, `rag.retrieve`, `rag.model_call`, `rag.citation_check`,
+  `rag.retrieve_only` and `ingest.job`. Model calls send a W3C `traceparent`, so the Gateway's
+  spans can join the trace.
+- **Trace id.** Each turn gets a random id minted by the service: the `trace_id` a query returns,
+  its `TraceRecord`, the `x-litellm-trace-id` sent to the Gateway, and the OpenTelemetry trace id of
+  the turn's spans, which link the request that ran them. A `traceparent` sent by a client never
+  becomes a turn id, and a turn resumed by a later request rejoins its own trace. An ingest job
+  keeps its job id as `x-litellm-trace-id`. In a trace viewer, a turn's trace starts under a
+  parent span that is never exported (it is what lets a resumed turn rejoin the same trace), and
+  the request trace is reached through the turn's link; the question's redaction span stays in the
+  request trace, because it runs before the turn id exists.
+- **Metrics.** `http.server.request.duration`, `rag.retrieval.duration`, `rag.ingest.jobs` (by
+  outcome), `rag.ingest.retries` (by failure kind), `rag.gateway.errors` (by kind), and the model
+  client's request duration. The service's labels are fixed enums (anything else is recorded as
+  `other`), and every instrument keeps only allow-listed label keys.
+- **Logs** stay on stdout and are not exported. Each line carries `trace_id=` and `span_id=`.
+
+**No content.** Spans and metrics carry ids, durations, counts and status only, never question,
+answer, document or tenant text.
+
+- **Every exported span passes one scrubber** (`core/telemetry.py`), whoever created it:
+  - Only allow-listed attributes survive: the service's ids and counts, and structural HTTP and
+    database fields. The route template is kept, never the raw URL path or query.
+  - Events are dropped, so exception messages and stack traces never leave.
+  - Status messages are blanked, link attributes are dropped, and span names are clamped.
+- **The service's own spans** also get their attributes from one sanitizing helper
+  (`core/observability.py`). The import allowlist confines the OpenTelemetry trace API to that
+  module and the scrubber's, and a test fails if span attributes are set anywhere else.
+- **Database spans** carry SQL with placeholders and never a bound value; parameter capture is off.
+- **Startup refuses** `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_*` and
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, which would copy headers (the Gateway key)
+  or prompts into spans.
+- **Exporter-level tests** send marker text through:
+  - ingest, a query, a streamed query, a model call failing with a 400, and a model HTTP call
+    raising an exception that quotes the markers;
+  - a raw URL path and query string;
+  - on Postgres, the same writes plus a database error that quotes a value.
+
+  They fail if any exported span name, attribute, event, status, link, resource or metric label
+  contains the marker text.
 
 ## Security notes
 

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import (
+    CircuitOpenError,
     ClearanceExceededError,
     IngestionError,
     InvalidRequestError,
@@ -17,9 +18,10 @@ from rag_harness_service.core.exceptions import (
     ServiceError,
     ServiceUnavailableError,
 )
-from rag_harness_service.core.observability import trace_scope
+from rag_harness_service.core.observability import telemetry_span, trace_scope
 from rag_harness_service.core.resilience import BreakerRegistry, CircuitBreaker
 from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.core.telemetry import count_ingest_job, count_ingest_retry
 from rag_harness_service.core.text import NUL, strip_nul
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
 from rag_harness_service.gateway.errors import KINDS, describe_upstream_error, upstream_failure
@@ -73,6 +75,16 @@ def _public_error(exc: Exception, attempts: int = 1) -> str:
     if attempts > 1:
         text += f" (after {attempts} attempts)"
     return text
+
+
+def _retry_kind(exc: Exception) -> str:
+    """The metric label of a retried failure: an open breaker, a database blip, or the upstream
+    kind (a fixed enum; see core.telemetry)."""
+    if isinstance(exc, CircuitOpenError):
+        return "circuit_open"
+    if is_transient_database_error(exc):
+        return "database"
+    return describe_upstream_error(exc)["kind"]
 
 
 class _IngestRetryExhaustedError(Exception):
@@ -315,6 +327,23 @@ class IngestionService:
         content_type: str | None,
         embedding_model: str,
     ) -> None:
+        """One span and one job-outcome count per run (a cancelled run counts as cancelled)."""
+        outcome = "cancelled"
+        with telemetry_span("ingest.job", job_id=job.job_id) as span:
+            try:
+                outcome = await self._run_job(identity, job, content, content_type, embedding_model)
+            finally:
+                span["outcome"] = outcome
+                count_ingest_job(outcome)
+
+    async def _run_job(
+        self,
+        identity: Identity,
+        job: IngestJob,
+        content: bytes,
+        content_type: str | None,
+        embedding_model: str,
+    ) -> str:
         try:
             # The job stays QUEUED while it waits for a slot; cancelling it leaves it for recovery,
             # never failed. The job id is the trace id of its embedding calls (x-litellm-trace-id).
@@ -336,6 +365,7 @@ class IngestionService:
                     except Exception as exc:
                         raise _LeftForRecoveryError() from exc
                     await self._discard_upload(job)
+                    return "completed"
         except asyncio.CancelledError:
             logger.info("ingest job %s cancelled; left for recovery", job.job_id)
             raise
@@ -345,16 +375,19 @@ class IngestionService:
                 job.job_id,
                 type(left.__cause__).__name__,
             )
+            return "left_for_recovery"
         except _IngestRetryExhaustedError as exhausted:
             # `__cause__` is always set (raised via `raise ... from exc`).
             exc = exhausted.__cause__ if exhausted.__cause__ is not None else exhausted
             self._log_failure(job, exc)
             await self._mark_failed(job, _public_error(exc, attempts=exhausted.attempts))
             await self._discard_upload(job)
+            return "failed"
         except Exception as exc:
             self._log_failure(job, exc)
             await self._mark_failed(job, _public_error(exc))
             await self._discard_upload(job)
+            return "failed"
 
     def _log_failure(self, job: IngestJob, exc: Exception) -> None:
         if isinstance(exc, ServiceError):
@@ -398,6 +431,7 @@ class IngestionService:
                     raise
                 if attempt >= max_attempts:
                     raise _LeftForRecoveryError() from exc
+                count_ingest_retry("database")
                 delay = retry_delay(
                     job.job_id,
                     attempt,
@@ -454,6 +488,7 @@ class IngestionService:
                 # only spends an attempt. Whatever this failure was (the call that tripped the
                 # breaker, or a refusal), wait until the breaker lets a probe through, then the
                 # usual backoff, so the next attempt can be the probe or follow it.
+                count_ingest_retry(_retry_kind(exc))
                 delay = self._embed_breaker().seconds_until_probe() + retry_delay(
                     job.job_id,
                     attempt,

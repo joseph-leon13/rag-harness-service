@@ -3,11 +3,14 @@
 embed the query behind the breaker -> tenant + clearance scoped search -> redact chunk text.
 """
 
+import time
 from dataclasses import dataclass
 
 from rag_harness_service.core.exceptions import ServiceError
+from rag_harness_service.core.observability import telemetry_span
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.core.telemetry import record_retrieval_duration
 from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
 from rag_harness_service.gateway.errors import upstream_failure
 from rag_harness_service.harness.context import HarnessDeps
@@ -24,6 +27,22 @@ class RetrievalResult:
 
 
 async def retrieve_with_diagnostics(
+    deps: HarnessDeps, identity: Identity, question: str, *, top_k: int
+) -> RetrievalResult:
+    started = time.perf_counter()
+    outcome = "error"
+    try:
+        with telemetry_span("rag.retrieve", top_k=top_k) as span:
+            result = await _retrieve(deps, identity, question, top_k=top_k)
+            span["chunks"] = len(result.chunks)
+            span["stale_chunks"] = result.stale_embedding_chunks
+            outcome = "ok" if result.chunks else "insufficient"
+            return result
+    finally:
+        record_retrieval_duration((time.perf_counter() - started) * 1000, outcome)
+
+
+async def _retrieve(
     deps: HarnessDeps, identity: Identity, question: str, *, top_k: int
 ) -> RetrievalResult:
     spec = deps.settings.embedding_spec
@@ -47,10 +66,15 @@ async def retrieve_with_diagnostics(
         top_k=top_k,
     )
     chunks: list[RetrievedChunk] = []
-    for hit in hits:
-        chunk = hit.to_retrieved()
-        chunk["text"] = redact_pii(chunk["text"]).text
-        chunks.append(chunk)
+    with telemetry_span("rag.redact", chunks=len(hits)) as span:
+        redactions = 0
+        for hit in hits:
+            chunk = hit.to_retrieved()
+            redacted = redact_pii(chunk["text"])
+            redactions += sum(redacted.counts.values())
+            chunk["text"] = redacted.text
+            chunks.append(chunk)
+        span["redactions"] = redactions
     # Never conditional on the hits: the call, and its cost, must not depend on what exists.
     stale = await deps.vectors.count_stale_embeddings(
         identity.tenant_id,

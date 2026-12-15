@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from rag_harness_service.core.exceptions import UpstreamModelError
+from rag_harness_service.core.telemetry import count_gateway_error
 
 CALL_ID_HEADER = "x-litellm-call-id"
 
@@ -133,6 +134,7 @@ def upstream_failure(exc: BaseException, *, alias: str, what: str) -> UpstreamMo
     "rejected the service key": an operator event (revoked, wrong or out-of-scope key).
     """
     described = describe_upstream_error(exc)
+    count_gateway_error(described["kind"], what)
     status = described["status"]
     if status in (401, 403):
         _logger.error(

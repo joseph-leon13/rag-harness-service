@@ -1,5 +1,13 @@
-"""Logging and span helpers."""
+"""Logging and span helpers: the ONE place a span is created or given attributes.
 
+`telemetry_span` is an OpenTelemetry span; `log_span` is the same span plus a start/end log line.
+Both sanitize their attributes first (`ALLOWED_SPAN_KEYS`, id-like values only), so no question,
+answer, document or prompt text can reach a span. The import allowlist confines the OpenTelemetry
+trace API to this module and `core.telemetry` (providers and metrics), so no other module can set
+a span attribute directly.
+"""
+
+import hashlib
 import logging
 import re
 import time
@@ -8,6 +16,19 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
+
+from opentelemetry import context as otel_context
+from opentelemetry import trace as otel_trace
+from opentelemetry.trace import (
+    Link,
+    NonRecordingSpan,
+    SpanContext,
+    Status,
+    StatusCode,
+    TraceFlags,
+)
+
+from rag_harness_service.core import telemetry
 
 LOGGER_NAME = "rag_harness_service"
 _logger = logging.getLogger(f"{LOGGER_NAME}.span")
@@ -19,13 +40,44 @@ _logger = logging.getLogger(f"{LOGGER_NAME}.span")
 QUIET_HTTP_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2")
 
 
+LOG_FORMAT = (
+    "%(asctime)s %(levelname)s %(name)s trace_id=%(otel_trace_id)s span_id=%(otel_span_id)s "
+    "%(message)s"
+)
+_record_factory_installed = False
+
+
+def _install_trace_ids_on_log_records() -> None:
+    """Every log record carries `otel_trace_id` and `otel_span_id` (or "-") from the active span,
+    so a log line can be matched to its trace. Installed once per process."""
+    global _record_factory_installed
+    if _record_factory_installed:
+        return
+    base_factory = logging.getLogRecordFactory()
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = base_factory(*args, **kwargs)
+        span_context = otel_trace.get_current_span().get_span_context()
+        if span_context.is_valid:
+            record.otel_trace_id = format(span_context.trace_id, "032x")
+            record.otel_span_id = format(span_context.span_id, "016x")
+        else:
+            record.otel_trace_id = "-"
+            record.otel_span_id = "-"
+        return record
+
+    logging.setLogRecordFactory(factory)
+    _record_factory_installed = True
+
+
 def configure_logging(level: str = "INFO") -> None:
     numeric = logging.getLevelName(level.upper())
     if not isinstance(numeric, int):
         raise ValueError(f"unknown log level: {level!r}")
+    _install_trace_ids_on_log_records()
     root = logging.getLogger()
     if not root.handlers:
-        logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        logging.basicConfig(format=LOG_FORMAT)
     logging.getLogger(LOGGER_NAME).setLevel(numeric)
     root.setLevel(numeric)
     quiet = max(numeric, logging.WARNING)
@@ -43,10 +95,10 @@ def configure_logging(level: str = "INFO") -> None:
 # prompt text. The exact attribute names a span may carry, minimal and explicit: every key the
 # current callers pass. A value may only be a bool/int/float/None or a short id/enum-like string
 # (ASCII letters, digits and `._:-`, at most TRACE_ID_MAX_LENGTH chars).
-ALLOWED_SPAN_KEYS = frozenset({"tenant_id", "thread_id", "origin", "outcome", "streaming"})
-REDACTED_KEY = "<redacted-key>"
-REDACTED_VALUE = "<redacted>"
-_SPAN_VALUE_ALLOWED = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+ALLOWED_SPAN_KEYS = telemetry.SERVICE_SPAN_KEYS
+REDACTED_KEY = telemetry.REDACTED_KEY
+REDACTED_VALUE = telemetry.REDACTED_VALUE
+_SPAN_VALUE_ALLOWED = telemetry.SPAN_VALUE_PATTERN
 
 
 def _value_allowed(value: Any) -> bool:
@@ -76,36 +128,111 @@ def _sanitize_span(span_attributes: dict[str, Any]) -> None:
         _logger.warning("span attribute rejected: %s", ", ".join(sorted(rejected)))
 
 
+_TRACE_ID_HEX = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _otel_attributes(span_attributes: dict[str, Any]) -> dict[str, Any]:
+    """Sanitized attributes in the form OpenTelemetry accepts (it refuses None values)."""
+    return {key: value for key, value in span_attributes.items() if value is not None}
+
+
+def _parent(trace_id: str | None) -> tuple[otel_context.Context | None, list[Link]]:
+    """The parent for a span that must belong to trace `trace_id`.
+
+    None, or the active span is already in that trace: the active context. Otherwise (a resumed
+    turn, or no active span) the span joins `trace_id` under a stable remote parent derived from
+    it, and links the active span (the request that resumed it) when there is one."""
+    if trace_id is None or not _TRACE_ID_HEX.fullmatch(trace_id):
+        return None, []
+    active = otel_trace.get_current_span().get_span_context()
+    wanted = int(trace_id, 16)
+    if active.is_valid and active.trace_id == wanted:
+        return None, []
+    parent_span_id = int.from_bytes(hashlib.sha256(trace_id.encode()).digest()[:8], "big") or 1
+    parent = SpanContext(
+        trace_id=wanted,
+        span_id=parent_span_id,
+        is_remote=True,
+        trace_flags=TraceFlags(TraceFlags.SAMPLED),
+    )
+    links = [Link(active)] if active.is_valid else []
+    return otel_trace.set_span_in_context(NonRecordingSpan(parent)), links
+
+
+def _tracer() -> otel_trace.Tracer:
+    active = telemetry.active()
+    if active is None:
+        return otel_trace.NoOpTracer()
+    return active.tracer_provider.get_tracer(telemetry.INSTRUMENTATION_NAME)
+
+
 @contextmanager
-def log_span(name: str, **attributes: Any) -> Iterator[dict[str, Any]]:
-    """Logs start/end with duration_ms + attributes (caller may add keys to the yielded dict),
-    logs error with exc type, ALWAYS re-raises. Attributes are sanitized so no question/answer/
-    document/prompt text can reach a span or log."""
+def telemetry_span(
+    name: str, *, trace_id: str | None = None, **attributes: Any
+) -> Iterator[dict[str, Any]]:
+    """An OpenTelemetry span whose attributes are sanitized (see `_sanitize_span`); the caller
+    may add keys to the yielded dict, which are sanitized again at the end. An exception marks
+    the span as an error with only its class name (`error.type`): exception messages can quote a
+    document or an upstream response, so they are never recorded. Always re-raises.
+
+    `trace_id` (32 lowercase hex) puts the span in that trace even when the active span is in
+    another one (a turn resumed by a later request)."""
     span_attributes: dict[str, Any] = dict(attributes)
     _sanitize_span(span_attributes)
-    started = time.perf_counter()
-    _logger.info("span_start name=%s attributes=%s", name, span_attributes)
-    try:
-        yield span_attributes
-    except BaseException as exc:
+    parent, links = _parent(trace_id)
+    with _tracer().start_as_current_span(
+        name,
+        context=parent,
+        links=links,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            yield span_attributes
+        except BaseException as exc:
+            _sanitize_span(span_attributes)
+            span.set_attributes(_otel_attributes(span_attributes))
+            span.set_attribute("error.type", type(exc).__name__)
+            span.set_status(Status(StatusCode.ERROR))
+            raise
+        _sanitize_span(span_attributes)
+        span.set_attributes(_otel_attributes(span_attributes))
+
+
+@contextmanager
+def log_span(
+    name: str, *, trace_id: str | None = None, **attributes: Any
+) -> Iterator[dict[str, Any]]:
+    """`telemetry_span` plus start/end log lines with duration_ms and the sanitized attributes;
+    logs an error line with the exception type, ALWAYS re-raises."""
+    with telemetry_span(name, trace_id=trace_id, **attributes) as span_attributes:
+        started = time.perf_counter()
+        _logger.info("span_start name=%s attributes=%s", name, span_attributes)
+        try:
+            yield span_attributes
+        except BaseException as exc:
+            duration_ms = (time.perf_counter() - started) * 1000
+            _sanitize_span(span_attributes)
+            _logger.error(
+                "span_error name=%s exc_type=%s duration_ms=%.2f attributes=%s",
+                name,
+                type(exc).__name__,
+                duration_ms,
+                span_attributes,
+            )
+            raise
         duration_ms = (time.perf_counter() - started) * 1000
         _sanitize_span(span_attributes)
-        _logger.error(
-            "span_error name=%s exc_type=%s duration_ms=%.2f attributes=%s",
-            name,
-            type(exc).__name__,
-            duration_ms,
-            span_attributes,
+        _logger.info(
+            "span_end name=%s duration_ms=%.2f attributes=%s", name, duration_ms, span_attributes
         )
-        raise
-    duration_ms = (time.perf_counter() - started) * 1000
-    _sanitize_span(span_attributes)
-    _logger.info(
-        "span_end name=%s duration_ms=%.2f attributes=%s", name, duration_ms, span_attributes
-    )
 
 
 def new_trace_id() -> str:
+    """A new turn id: random and minted here, never taken from a request. It is the turn's
+    `TraceRecord.trace_id`, its `x-litellm-trace-id`, and (32 lowercase hex) the OpenTelemetry trace
+    id of its spans, which link the request that ran them. A client-supplied `traceparent` cannot
+    choose it, and several turns in one request (an eval run) never share one."""
     return uuid.uuid4().hex
 
 

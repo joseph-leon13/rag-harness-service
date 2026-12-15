@@ -91,6 +91,14 @@ class Settings(BaseSettings):
     environment: Environment = Environment.DEVELOPMENT
     log_level: str = "INFO"
 
+    # OpenTelemetry: traces and metrics go over OTLP/HTTP to this collector base URL (the signal
+    # paths are appended). Unset: nothing is exported (spans still give each turn a trace id).
+    # Configured here, not through OTEL_* variables (see core/telemetry.py for the one exception).
+    telemetry_otlp_endpoint: str | None = None
+    telemetry_service_name: str = Field(
+        default="rag-harness-service", pattern=r"^[A-Za-z0-9._-]{1,64}$"
+    )
+
     # Auth: HS256 for dev; IdentityProvider leaves room for OIDC/JWKS.
     jwt_secret: SecretStr | None = None
     jwt_audience: str | None = None
@@ -249,6 +257,20 @@ class Settings(BaseSettings):
             raise ValueError(f"GATEWAY_BASE_URL {problem}")
         return value
 
+    @field_validator("telemetry_otlp_endpoint")
+    @classmethod
+    def _telemetry_endpoint_is_strict(cls, value: str | None) -> str | None:
+        """The same rules as the Gateway URL: http only for loopback or a single-label (Compose
+        service) host, no credentials, query or fragment."""
+        if value is None:
+            return None
+        from rag_harness_service.gateway.bootstrap import plain_http_host_is_safe
+
+        problem = _gateway_url_problem(value, plain_http_host_is_safe)
+        if problem:
+            raise ValueError(f"TELEMETRY_OTLP_ENDPOINT {problem}")
+        return value
+
     @field_validator("gateway_api_key")
     @classmethod
     def _gateway_api_key_is_a_header_value(cls, value: SecretStr | None) -> SecretStr | None:
@@ -360,7 +382,7 @@ class Settings(BaseSettings):
 
 
 def _gateway_url_problem(url: str, plain_http_host_is_safe: Callable[[str], bool]) -> str | None:
-    """Why `url` is not an acceptable Gateway base URL, or None. Never echoes the URL."""
+    """Why `url` is not an acceptable Gateway (or collector) base URL, or None. Never echoes it."""
     if not url.isascii() or not url.isprintable() or any(c.isspace() or c == "\\" for c in url):
         return "must be printable ASCII without spaces, control characters or backslashes"
     try:

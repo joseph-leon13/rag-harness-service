@@ -71,6 +71,12 @@ PREFLIGHT = "gateway/preflight.py"
 BOOTSTRAP = "gateway/bootstrap.py"
 TRACING_GUARD = "core/tracing_guard.py"
 CONFIG = "core/config.py"
+# OpenTelemetry: providers, exporters and metrics live in TELEMETRY; spans (the only place a span
+# gets attributes, sanitized there) in OBSERVABILITY; library instrumentation is applied where the
+# instrumented clients are built.
+TELEMETRY = "core/telemetry.py"
+OBSERVABILITY = "core/observability.py"
+CONTAINER = "container.py"
 NONE: frozenset[str] = frozenset()
 
 # G1: provider SDKs and local model libraries -> files allowed to import them.
@@ -280,6 +286,20 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "math": ANYWHERE,
     "numpy": ANYWHERE,
     "openai": G1_IMPORTS["openai"],
+    # OpenTelemetry, confined: a span attribute can only be set through the sanitizing helper.
+    "opentelemetry.context": frozenset({OBSERVABILITY}),
+    "opentelemetry.exporter.otlp.proto.http.metric_exporter": frozenset({TELEMETRY}),
+    "opentelemetry.exporter.otlp.proto.http.trace_exporter": frozenset({TELEMETRY}),
+    "opentelemetry.instrumentation.httpx": frozenset({CLIENT}),
+    "opentelemetry.instrumentation.psycopg": frozenset({CONTAINER}),
+    "opentelemetry.metrics": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.metrics": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.metrics.export": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.metrics.view": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.resources": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.trace": frozenset({TELEMETRY}),
+    "opentelemetry.sdk.trace.export": frozenset({TELEMETRY}),
+    "opentelemetry.trace": frozenset({OBSERVABILITY, TELEMETRY}),
     "os": frozenset({CONFIG, TRACING_GUARD, BOOTSTRAP}),
     "pathlib": ANYWHERE,
     "pgvector": ANYWHERE,
