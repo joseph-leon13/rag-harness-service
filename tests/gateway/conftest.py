@@ -19,14 +19,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     """Marker-gated: these tests talk to a live Gateway, so a plain run skips them.
 
     `.env.test` may name a Gateway that is not up (the Postgres-only workflow), and a connection
-    error in the default suite would be noise. `-m gateway` opts in.
+    error in the default suite would be noise. `-m gateway` opts in; `-m upstream` opts in to the
+    tests that also need real models behind the Gateway.
     """
-    if gateway_marker_selected(config.getoption("markexpr") or ""):
-        return
-    skip = pytest.mark.skip(reason="live Gateway smoke test: run with -m gateway")
-    for item in items:
-        if item.get_closest_marker("gateway"):
-            item.add_marker(skip)
+    markexpr = config.getoption("markexpr") or ""
+    for marker, reason in (
+        ("gateway", "live Gateway smoke test: run with -m gateway"),
+        ("upstream", "real-model smoke test: start the models, then run with -m upstream"),
+    ):
+        if gateway_marker_selected(markexpr, marker):
+            continue
+        skip = pytest.mark.skip(reason=reason)
+        for item in items:
+            if item.get_closest_marker(marker):
+                item.add_marker(skip)
 
 
 @pytest.fixture(scope="session")

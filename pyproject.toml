@@ -58,6 +58,7 @@ markers = [
     "postgres: needs the Postgres test database; skipped when it is not configured",
     "beir: needs downloaded BEIR data in the eval cache; skipped otherwise",
     "gateway: needs a running LiteLLM Gateway (RAG_TEST_GATEWAY_URL and RAG_TEST_GATEWAY_API_KEY); skipped otherwise",
+    "upstream: needs a running Gateway AND its real models (local profile); skipped otherwise",
 ]
 
 [tool.ruff]

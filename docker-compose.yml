@@ -134,9 +134,9 @@ services:
     ports: ["127.0.0.1:54000:4000"]
     depends_on:
       gateway-db: {condition: service_healthy}
-    # Posture: UNVERIFIED until the first real boot (read-only root, tmpfs sizes and modes, the
-    # dropped capabilities). If the image cannot run read-only, drop `read_only` with a stated
-    # reason, keep the rest, and update the posture test.
+    # Posture: verified by real boots and real model calls (read-only root, tmpfs sizes and modes,
+    # the dropped capabilities; ADR 0002). If a new image cannot run read-only, drop `read_only`
+    # with a stated reason, keep the rest, and update the posture test.
     read_only: true
     tmpfs:
       - /tmp:size=256m,mode=1777

@@ -24,8 +24,9 @@ What is built today, and what is planned:
 | Clearance levels and per-document ownership | Built |
 | LangGraph harness with human review of low-confidence answers, streaming, rewind | Built |
 | Schema managed by Alembic, with drift gates ([ADR 0001](docs/adr/0001-alembic-and-sqlalchemy-core.md)) | Built |
-| One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; never run against real models, see the checklist in the ADR |
-| OpenTelemetry traces and metrics, durable uploads with retry | Planned |
+| One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; run end to end against local models, two checklist items open (see the ADR) |
+| Durable uploads: resume after a crash, retry of transient failures | Built |
+| OpenTelemetry traces and metrics | Planned |
 | Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
 
@@ -233,16 +234,18 @@ three routes and a budget. The Gateway runs with a read-only root, all capabilit
 
 The Gateway is configured by `docker/litellm/config.yaml`, the only place model ids live. Its
 default is the **local profile**: all three aliases point at OpenAI-compatible servers on the host,
-with the base URLs in `gateway.env` (copy `gateway.env.example`). The served model names in the
-config (a Qwen chat model and `bge-m3`) and the ports in the example are **guesses until someone
-runs the stack against real servers**. A cloud configuration exists only as an untested,
-unmounted example (`docker/litellm/config.bedrock.example.yaml`).
+with the base URLs in `gateway.env` (copy `gateway.env.example`). The served model names (a Qwen
+chat model, `Qwen3.8-27B-NVFP4`, and `bge-m3`) were checked against real servers; the checklist in
+ADR 0002 records what was run. `pytest -m upstream` repeats the real-model checks once the models
+are up. A cloud configuration exists only as an untested, unmounted example
+(`docker/litellm/config.bedrock.example.yaml`).
 
 *Reachability.* Inside the Gateway container `127.0.0.1` is the container itself. The example URLs
 use `host.docker.internal`, which Compose maps to the host gateway address. That reaches a server
 published on the host's bridge address or on `0.0.0.0`, but **not one published only on the
-host's `127.0.0.1`** (the usual loopback-only port mapping). Whether your servers are reachable
-this way has not been verified; the symptom is upstream errors on the first call.
+host's `127.0.0.1`** (the usual loopback-only port mapping); the symptom is upstream errors on the
+first call. For models on another machine, `gateway.env.example` shows the tested setup: an SSH
+tunnel bound to the host's Docker bridge address.
 
 *Rebuild after changing `src/`.* `gateway-bootstrap` runs from the app image, so its code is baked
 in at build time: run `docker compose build app` (one image serves `migrate`, `gateway-bootstrap`
@@ -559,10 +562,10 @@ Model gateway and configuration:
   another space; search only compares vectors with the same identity, so queries answer
   "insufficient context" (flagged with the `retrieval_stale_embeddings` execution mode) until
   documents are re-ingested.
-- Nothing has run against a real chat or embedding model. The served model names in
-  `docker/litellm/config.yaml` and the ports in `gateway.env.example` are guesses, and the manual
-  checklist in ADR 0002 (real answers, embedding width, streaming, budget errors, the image
-  signature) has not been run.
+- The local profile has run end to end against real models (ADR 0002 checklist, 2026-12-14). Two
+  items are still open: proof that offline mode makes no outbound request, and the image
+  signature check. The local models are development stand-ins; no quality number comes from
+  them.
 - The service cannot see a model swapped behind an unchanged alias on a deployed Gateway: the
   frozen-alias test covers only the repository's config. Vectors from the new model would be
   compared with the old ones under the same identity.

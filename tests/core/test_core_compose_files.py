@@ -298,11 +298,11 @@ def test_gateway_file_contract_ties_env_secrets_and_the_config_together():
     assert required - refs == database | {"DATABASE_NAME"}
 
 
-def test_gateway_posture_and_the_unverified_read_only_root():
+def test_gateway_posture_and_the_read_only_root():
     gateway = SERVICES["gateway"]
     assert gateway["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in gateway["security_opt"]
-    assert gateway["read_only"] is True  # UNVERIFIED until a real boot: see the comment in compose
+    assert gateway["read_only"] is True  # verified by real boots: see the comment in compose
     tmpfs_paths = {str(t).split(":")[0] for t in gateway["tmpfs"]}
     assert {"/tmp", "/app/.cache", "/var/lib/litellm", "/var/run/litellm"} <= tmpfs_paths
     migration_dir = gateway["environment"]["LITELLM_MIGRATION_DIR"]

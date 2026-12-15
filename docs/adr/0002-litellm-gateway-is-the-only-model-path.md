@@ -1,7 +1,8 @@
 # ADR 0002: The LiteLLM Gateway is the only model path
 
-Status: accepted (2026-12-08). Built and tested against a Gateway with no upstream models; nothing
-has run against a real chat or embedding model yet (see the manual checklist below).
+Status: accepted (2026-12-08). Built and tested against a Gateway with no upstream models, then run
+end to end against real local models on 2026-12-14 (see the manual checklist below; two items are
+still open).
 
 ## Context
 
@@ -126,20 +127,27 @@ statuses are in `tests/fixtures/gateway/observed.json`.
 
 ## Manual upstream checklist
 
-Only a run with real models can prove these. **None has been run.**
+Only a run with real models can prove these. Items 1 to 5 and 8 were run on 2026-12-14 against
+the local profile: Gateway v1.112.3 (the pinned digest), `Qwen3.8-27B-NVFP4` on vLLM for `fast` and
+`smart`, BGE-M3 (`bge-m3`) for `embed`, reached from the Gateway container through a tunnel bound to
+the Docker bridge address. The run ingested one document and asked one question, plain and
+streamed, through the app with the scoped service key.
 
-1. A real chat answer through `fast` and `smart`; confirm the served model names in
-   `docker/litellm/config.yaml` (they are guesses).
-2. A real embedding through `embed`: the vector width matches what the config and
-   `EMBEDDING_DIMENSIONS` say.
-3. The `dimensions` request parameter passes through to the upstream, if you set it.
-4. Streaming: the chunk shape the harness expects, and that the `session_id` the Gateway records
-   for a call matches the `x-litellm-trace-id` the service sent.
-5. Budget exhaustion: the status and error body for a key over its budget (the client classifies by
-   status, so confirm which status it is).
-6. Offline mode: with `LITELLM_OFFLINE_MODE` the Gateway makes no outbound request of its own
-   (check egress from the container).
-7. Image signature, keyless. **NOT YET RUN.**
+1. **Passed.** `fast` and `smart` both answer; the served name is `Qwen3.8-27B-NVFP4`, as the
+   config says. The RAG answer was correct, cited the ingested document and verified its citation.
+2. **Passed.** `embed` returns 1024-wide vectors, served as `bge-m3`.
+3. **Rejected.** The Gateway refuses a `dimensions` parameter for this model with a 400
+   (`UnsupportedParamsError`) before it reaches the upstream. With this profile,
+   `EMBEDDING_DIMENSIONS` must stay unset (the default), which sends no `dimensions` at all.
+4. **Passed.** The stream is SSE: `token` events carrying `{"text": ...}`, then one `final` event
+   with the full response. The Gateway's spend log records `session_id` equal to the `trace_id` the
+   service returned, for both the chat and the embedding call of each query; an ingest job's
+   embedding calls carry the job id.
+5. **Passed.** A key over its budget gets HTTP **422** with error `type` `budget_exceeded`. The
+   client classifies any 4xx other than 408 and 429 as rejected, so it is not retried.
+6. **Not run.** `LITELLM_OFFLINE_MODE` is set; proving no egress needs a capture of the container's
+   traffic.
+7. Image signature, keyless. **Not run** (`cosign` was not installed on the test machine).
 
    ```bash
    cosign verify \
@@ -148,5 +156,7 @@ Only a run with real models can prove these. **None has been run.**
      'ghcr.io/berriai/litellm@sha256:316c6ca078b508527a05db43293262aef49b13b1e018259c7628bfc9f5c25799'
    ```
 
-8. Reachability of the host inference servers from inside the Gateway container (a server published
-   only on the host's `127.0.0.1` is not reachable; see the README).
+8. **Passed.** The Gateway container reaches the inference servers through `host.docker.internal`
+   on ports bound to the Docker bridge address; a server published only on the host's `127.0.0.1`
+   is not reachable (see the README). The Gateway also ran for days under its read-only root
+   posture and served these calls.

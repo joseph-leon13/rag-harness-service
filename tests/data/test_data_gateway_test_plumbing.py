@@ -166,6 +166,23 @@ def test_the_smoke_runs_only_when_the_marker_is_selected(markexpr: str, selected
     assert gateway_marker_selected(markexpr) is selected
 
 
+@pytest.mark.parametrize(
+    ("markexpr", "selected"),
+    [
+        ("upstream", True),
+        ("upstream or gateway", True),
+        ("gateway", False),
+        ("not upstream", False),
+        ("not gateway", False),
+        ("", False),
+    ],
+)
+def test_the_upstream_smoke_runs_only_when_its_marker_is_selected(
+    markexpr: str, selected: bool
+) -> None:
+    assert gateway_marker_selected(markexpr, "upstream") is selected
+
+
 def test_observations_are_written_sorted_and_hold_no_key(tmp_path: Path) -> None:
     path = tmp_path / "out" / "observed.json"
     write_observations(path, {"b": {"status": 401}, "a": {"status": 400, "error_type": "x"}})

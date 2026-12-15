@@ -8,14 +8,13 @@
 # through docker/litellm/entrypoint.sh; base URLs come from gateway.env). tests/core/
 # test_core_gateway_config.py lints this file.
 #
-# ASSUMPTIONS (nothing here has run against a real server):
-# - the chat model is Qwen3.8-27B NVFP4 on the port-8016 server (a placeholder: nothing has been
-#   started or checked); both `fast` and `smart` point at it until a second model is shown to
-#   matter. The served-model-name below is a guess. UNVERIFIED.
-# - `embed` is the project's own existing BGE-M3 embedding service (1024 dimensions, no query or
-#   document prefix needed), on host port 8015. The served-model-name below is a guess, and no
-#   `dimensions` parameter is sent (BGE-M3 has a fixed width). UNVERIFIED.
-# - both base URLs end in /v1 and are reachable FROM INSIDE the gateway container (see
+# CHECKED against the real servers on 2026-12-14 (ADR 0002, manual checklist):
+# - the chat model is Qwen3.8-27B NVFP4 on the port-8016 server, served as `Qwen3.8-27B-NVFP4`;
+#   both `fast` and `smart` point at it until a second model is shown to matter.
+# - `embed` is the project's own BGE-M3 embedding service on host port 8015, served as `bge-m3`,
+#   1024 dimensions, no query or document prefix needed. Leave EMBEDDING_DIMENSIONS unset: the
+#   Gateway rejects a `dimensions` parameter for this model with a 400.
+# - both base URLs end in /v1 and must be reachable FROM INSIDE the gateway container (see
 #   gateway.env.example: a server bound to host 127.0.0.1 is not).
 #
 # Embedding aliases are FROZEN once released (ADR 0002): never repoint `embed`; add a new
@@ -23,19 +22,19 @@
 model_list:
   - model_name: fast
     litellm_params:
-      model: openai/Qwen3.8-27B-NVFP4 # UNVERIFIED served-model-name
+      model: openai/Qwen3.8-27B-NVFP4
       api_base: os.environ/CHAT_API_BASE
       api_key: os.environ/CHAT_API_KEY
     model_info: {id: fast-local-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
   - model_name: smart
     litellm_params:
-      model: openai/Qwen3.8-27B-NVFP4 # UNVERIFIED served-model-name; same model as `fast`
+      model: openai/Qwen3.8-27B-NVFP4 # same model as `fast`
       api_base: os.environ/CHAT_API_BASE
       api_key: os.environ/CHAT_API_KEY
     model_info: {id: smart-local-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
   - model_name: embed
     litellm_params:
-      model: openai/bge-m3 # UNVERIFIED served-model-name
+      model: openai/bge-m3
       api_base: os.environ/EMBEDDING_API_BASE
       api_key: os.environ/EMBEDDING_API_KEY # the server may ignore it; LiteLLM requires one
     model_info: {id: embed-local-1, mode: embedding, supported_endpoints: ["/v1/embeddings"], enforce_supported_endpoints: true}

@@ -75,8 +75,8 @@ def write_observations(path: Path, observed: dict[str, Any]) -> None:
     path.write_text(json.dumps(observed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def gateway_marker_selected(markexpr: str) -> bool:
-    """True when the `-m` expression opts in to the gateway marker.
+def gateway_marker_selected(markexpr: str, marker: str = "gateway") -> bool:
+    """True when the `-m` expression opts in to `marker` (the gateway marker by default).
 
     Opt-in means the expression is true for a test carrying only `gateway` AND false for a test
     carrying no marker at all, evaluated with pytest's own parser. So `gateway` and `gateway or x`
@@ -84,6 +84,6 @@ def gateway_marker_selected(markexpr: str) -> bool:
     and `not gateway` do not.
     """
     expression = Expression.compile(markexpr)
-    with_gateway = expression.evaluate(lambda name, **_: name == "gateway")
+    with_gateway = expression.evaluate(lambda name, **_: name == marker)
     with_nothing = expression.evaluate(lambda name, **_: False)
     return with_gateway and not with_nothing
