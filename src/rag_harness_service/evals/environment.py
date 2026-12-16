@@ -114,9 +114,14 @@ def index_fingerprint(
     served_model_name: str,
     chunk_size: int,
     chunk_overlap: int,
+    analyzer_version: str | None = None,
+    chunker_version: str | None = None,
 ) -> str:
     """What the stored index depends on: the data, the vector space, the model that actually
-    served it (an alias repointed at another model must not reuse old vectors) and the chunking."""
+    served it (an alias repointed at another model must not reuse old vectors), the chunking and,
+    for a profile-built index, the analyzer and chunker versions (postings written by another
+    analyzer are never reused). Both versions are None for the legacy index and then stay out of
+    the digest, so a legacy fingerprint is what it always was."""
     payload = {
         "dataset_sha256": dataset_sha256,
         "embedding_identity": embedding_identity,
@@ -124,6 +129,9 @@ def index_fingerprint(
         "chunk_size": chunk_size,
         "chunk_overlap": chunk_overlap,
     }
+    if analyzer_version is not None or chunker_version is not None:
+        payload["analyzer_version"] = analyzer_version
+        payload["chunker_version"] = chunker_version
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 

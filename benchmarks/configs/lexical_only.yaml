@@ -1,0 +1,17 @@
+# BM25 keyword retrieval alone: the pre-registered sanity check of the analyzer and the index
+# (`rag-eval sanity`). The identifier leg is off: the default profile has no identifier patterns.
+name: lexical_only
+top_k: 10
+depth_chunks: 200
+depth_docs: 100
+seed: 20260101
+embedding:
+  alias: embed
+retrieval:
+  dense: false
+  lexical: true
+  identifier: false
+  rrf_k: 60
+  candidate_k: 50
+  bm25: {k1: 0.9, b: 0.4}
+  profile: default

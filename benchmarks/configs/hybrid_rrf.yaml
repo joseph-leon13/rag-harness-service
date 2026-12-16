@@ -1,0 +1,18 @@
+# Dense and BM25 candidates fused by reciprocal rank fusion. Tune rrf_k and candidate_k on a
+# tuning split with `rag-eval run --set retrieval.rrf_k=20 ...`; edit this file only to freeze the
+# chosen values.
+name: hybrid_rrf
+top_k: 10
+depth_chunks: 200
+depth_docs: 100
+seed: 20260101
+embedding:
+  alias: embed
+retrieval:
+  dense: true
+  lexical: true
+  identifier: false
+  rrf_k: 60
+  candidate_k: 50
+  bm25: {k1: 0.9, b: 0.4}
+  profile: default

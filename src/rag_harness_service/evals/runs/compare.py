@@ -361,6 +361,55 @@ def gate(baseline: RunData, candidate: RunData, rules: DecisionRules) -> GateRes
     return GateResult(exit_code=EXIT_GATE_FAILED if failures else EXIT_OK, failures=failures)
 
 
+def bm25_sanity(run: RunData, rules: DecisionRules) -> GateResult:
+    """The pre-registered BM25 sanity check: a lexical-only run's primary metric must lie within
+    the dataset's band, INCLUSIVE at both ends, or the analyzer is fixed before any hybrid
+    decision. Refused (exit 2) for a run that is not lexical-only, is not on the rules' decision
+    split, is limited to some queries, or whose dataset has no band; failed (exit 1) outside the
+    band."""
+    legs = run.manifest.config.get("retrieval", {}).get("legs")
+    if legs != ["lexical"]:
+        return GateResult(
+            exit_code=EXIT_REFUSED,
+            failures=[f"the sanity band applies to a lexical-only run; this run's legs: {legs}"],
+        )
+    manifest = run.manifest
+    if manifest.dataset.split != rules.decision_split:
+        return GateResult(
+            exit_code=EXIT_REFUSED,
+            failures=[
+                f"the sanity band is for the {rules.decision_split!r} split; "
+                f"this run is on {manifest.dataset.split!r}"
+            ],
+        )
+    if "limit" in manifest.config:
+        return GateResult(
+            exit_code=EXIT_REFUSED,
+            failures=[
+                f"a limited run ({manifest.config['limit']} queries) cannot be sanity-checked"
+            ],
+        )
+    name = run.manifest.dataset.name
+    band = rules.bm25_sanity_band.get(name)
+    if band is None:
+        return GateResult(exit_code=EXIT_REFUSED, failures=[f"no sanity band for {name!r}"])
+    summary = run.summary.metrics.get(rules.primary_metric)
+    if summary is None or summary.mean is None:
+        return GateResult(
+            exit_code=EXIT_REFUSED, failures=[f"{rules.primary_metric} is missing from the run"]
+        )
+    low, high = band
+    if not low <= summary.mean <= high:
+        return GateResult(
+            exit_code=EXIT_GATE_FAILED,
+            failures=[
+                f"{rules.primary_metric} is {summary.mean:.4f} on {name}, outside the band "
+                f"[{low}, {high}]: fix the analyzer before any hybrid decision"
+            ],
+        )
+    return GateResult(exit_code=EXIT_OK, failures=[])
+
+
 def _cell(value: float | None, *, signed: bool = False) -> str:
     if value is None:
         return "n/a"

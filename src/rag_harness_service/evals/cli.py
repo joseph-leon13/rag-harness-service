@@ -9,6 +9,11 @@ Running a config needs the eval host's env file (default `.env.eval`: GATEWAY_BA
 GATEWAY_API_KEY with the eval host's own scoped key, EMBEDDING_ALIAS, and for Postgres
 DATABASE_URL naming a database that ends in `_eval`).
 
+A config with a `retrieval:` section (benchmarks/configs/lexical_only.yaml, hybrid_rrf.yaml) runs
+keyword-only or hybrid retrieval over a profile-built index. `run --set retrieval.rrf_k=20` (also
+`candidate_k`, `bm25.k1`, `bm25.b`; repeatable) tunes one run without editing the file and is
+recorded in the manifest. `sanity RUN` checks a lexical-only run against the BM25 band in the rules.
+
 `run --e2e [--repeats N] [--chat-alias A]` also answers every question through the service's own
 answer path. Such a run file holds question and passage text: it stays local (`.cache/rag-eval`,
 gitignored) and `freeze` refuses it without `--include-answer-text`.
@@ -51,6 +56,7 @@ from rag_harness_service.evals.runs.compare import (
     EXIT_OK,
     EXIT_REFUSED,
     ComparisonRefused,
+    bm25_sanity,
     compare,
     gate,
     render_json,
@@ -155,7 +161,7 @@ async def _execute(
     split: str | None,
     model_provider: ModelProvider | None,
 ) -> RunData:
-    config = load_run_config(args.config)
+    config = load_run_config(args.config, args.overrides)
     with _as_refusal():
         dataset = load_dataset(dataset_name, split=split, cache_dir=args.cache_dir)
     env = build_environment(args.env_file, backend=args.backend, model_provider=model_provider)
@@ -226,6 +232,14 @@ def _gate(args: argparse.Namespace, model_provider: ModelProvider | None) -> int
     for failure in result.failures:
         print(f"gate: {failure}")
     print("gate: " + ("passed" if result.exit_code == EXIT_OK else "FAILED"))
+    return result.exit_code
+
+
+def _sanity(args: argparse.Namespace) -> int:
+    result = bm25_sanity(load_run(args.run), load_rules(args.rules))
+    for failure in result.failures:
+        print(f"sanity: {failure}")
+    print("sanity: " + ("passed" if result.exit_code == EXIT_OK else "FAILED"))
     return result.exit_code
 
 
@@ -309,6 +323,16 @@ def _build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--backend", choices=("memory", "postgres"), default="memory")
         sub.add_argument("--runs-dir", type=Path, default=None, help="default <cache>/runs")
         sub.add_argument("--no-embedding-cache", action="store_true")
+        sub.add_argument(
+            "--set",
+            action="append",
+            default=[],
+            dest="overrides",
+            metavar="KEY=VALUE",
+            help="override a tuning knob of the config's retrieval section for this run "
+            "(retrieval.rrf_k, retrieval.candidate_k, retrieval.bm25.k1, retrieval.bm25.b); "
+            "recorded in the manifest",
+        )
 
     run = commands.add_parser("run", help="run a config on a dataset", parents=[shared])
     run.add_argument("--dataset", required=True)
@@ -337,6 +361,15 @@ def _build_parser() -> argparse.ArgumentParser:
     gate_parser.add_argument("--rules", type=Path, default=DEFAULT_RULES)
     add_execution_options(gate_parser)
     gate_parser.set_defaults(handler=_gate, needs_provider=True)
+
+    sanity_parser = commands.add_parser(
+        "sanity",
+        help="check a full lexical-only decision-split run against the BM25 band (inclusive)",
+        parents=[shared],
+    )
+    sanity_parser.add_argument("run", type=Path)
+    sanity_parser.add_argument("--rules", type=Path, default=DEFAULT_RULES)
+    sanity_parser.set_defaults(handler=_sanity)
 
     freeze_parser = commands.add_parser(
         "freeze", help="publish a run as a baseline", parents=[shared]

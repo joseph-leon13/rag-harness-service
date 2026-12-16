@@ -611,9 +611,13 @@ needs a real model is the manual checklist in
 
 ## Benchmarks (`rag-eval`)
 
-`rag-eval` measures retrieval on a dataset and writes run artifacts. Today it measures the service's
-dense-only retrieval: the same `redact_pii`, the same indexing function the ingestion service uses,
-the same `retrieve_with_diagnostics`. It needs no FastAPI and never imports the API container.
+`rag-eval` measures retrieval on a dataset and writes run artifacts. It runs the service's own
+retrieval: the same `redact_pii`, the same indexing function the ingestion service uses, the same
+`retrieve_with_diagnostics`. A config without a `retrieval:` section measures dense-only retrieval
+(today's default); `benchmarks/configs/lexical_only.yaml` and `hybrid_rrf.yaml` measure keyword-only
+and hybrid retrieval with a domain profile. A keyword or hybrid run fails when a configured leg
+returns nothing for every query, and records each leg's yield in its summary. It needs no FastAPI
+and never imports the API container.
 
 ```bash
 cp .env.example .env.eval     # then set GATEWAY_BASE_URL, GATEWAY_API_KEY (the eval host's own
@@ -622,6 +626,10 @@ uv run rag-eval doctor                                  # env, database guard, G
 uv run rag-eval datasets list
 uv run rag-eval datasets fetch scifact                  # public BEIR archive, md5-checked
 uv run rag-eval run --dataset scifact --split test --config benchmarks/configs/baseline_dense.yaml
+uv run rag-eval run --dataset scifact --split train --config benchmarks/configs/hybrid_rrf.yaml \
+    --set retrieval.rrf_k=20                            # tuning override, recorded in the manifest
+uv run rag-eval sanity RUN                              # keyword-only run vs the BM25 band; full
+                                                        # decision-split runs only
 uv run rag-eval compare RUN_A RUN_B                     # exit 0; 2 when the runs are not comparable
 uv run rag-eval freeze RUN --name my-baseline           # copies into benchmarks/baselines/
 uv run rag-eval gate --baseline benchmarks/baselines/my-baseline \

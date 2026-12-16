@@ -1,9 +1,13 @@
 """The benchmark runner: index a dataset through the service's own indexing path, retrieve every
 query as the service would, and turn the results into run artifacts.
 
-Retrieval mode measures TODAY's dense-only retrieval (`harness.retrieval.retrieve_with_diagnostics`)
-after the same `redact_pii` the service applies to a question. The index step goes through
-`pipelines.ingestion.indexing.index_document`, the function the ingestion service itself calls.
+Retrieval mode measures retrieval through `harness.retrieval.retrieve_with_diagnostics` after the
+same `redact_pii` the service applies to a question. A config without a `retrieval:` section is
+today's dense-only retrieval over a legacy (profile-less) index; with one, the run loads the
+profile, indexes every document with it (postings and version stamps), and retrieves through the
+staged pipeline under that configuration, strict: a degraded leg fails the run instead of being
+scored as dense-only. The index step goes through `pipelines.ingestion.indexing.index_document`,
+the function the ingestion service itself calls.
 
 Answer (e2e) mode (`mode="e2e"`, see `evals/e2e.py`) additionally asks `RagService` each question
 that has an expected answer, `repeats` times, and classifies the answers.
@@ -27,6 +31,8 @@ from rag_harness_service.core.exceptions import IngestionError
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.domain_profile.loader import load_profile
+from rag_harness_service.domain_profile.schema import LoadedProfile
 from rag_harness_service.evals.datasets.cache import resolve_cache_dir
 from rag_harness_service.evals.datasets.model import Asker, CorpusDoc, EvalQuery, LoadedDataset
 from rag_harness_service.evals.e2e import (
@@ -77,6 +83,7 @@ from rag_harness_service.harness.skills.loader import FileSkillLoader
 from rag_harness_service.models.domain import DocumentInfo, RetrievedChunk
 from rag_harness_service.pipelines.ingestion.indexing import index_document
 from rag_harness_service.repositories.base import VectorRepository
+from rag_harness_service.retrieval.config import BASELINE_DENSE
 
 RunMode = Literal["retrieval", "e2e"]
 BEIR_TENANT_KEY: Final = "main"
@@ -87,6 +94,16 @@ LIST_PAGE: Final = 1000
 
 class EvalRunError(RuntimeError):
     """A run cannot proceed or its result cannot be trusted; the message names the cause."""
+
+
+@dataclass(frozen=True, slots=True)
+class QueryEvidence:
+    """What one query's retrieval says about its legs: candidates each configured leg produced,
+    chunks found stale under the analyzer, stages that errored. Counts only, never text."""
+
+    leg_candidates: dict[str, int]
+    stale_analyzer_chunks: int
+    errored_stages: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +180,7 @@ async def _index_tenant(
     docs: Sequence[CorpusDoc],
     dataset: LoadedDataset,
     final: dict[str, Classification | None],
+    profile: LoadedProfile | None = None,
 ) -> tuple[int, bool]:
     """Bring one tenant to the dataset's final state; returns (documents written, reused)."""
     _require_eval_tenant(tenant_id)
@@ -188,6 +206,9 @@ async def _index_tenant(
     skipped: set[str] = set()
 
     async def index_one(doc: CorpusDoc) -> int:
+        # Only a profile run passes the profile and the document's media type: the legacy call
+        # stays as it was.
+        profile_args = {} if profile is None else {"profile": profile, "media_type": doc.media_type}
         try:
             return await index_document(
                 settings=settings,
@@ -202,6 +223,7 @@ async def _index_tenant(
                 metadata={},
                 embedding_model=embedding_model,
                 guard=_eval_tenants_only,
+                **profile_args,
             )
         except IngestionError:
             skipped.add(doc.doc_id)  # no chunks came out of it: it is not in the index
@@ -224,6 +246,7 @@ async def index_dataset(
     dataset: LoadedDataset,
     settings: Settings,
     fingerprint: str,
+    profile: LoadedProfile | None = None,
 ) -> IndexedCorpus:
     """One tenant for a BEIR dataset, one per `tenant_key` otherwise; then the lifecycle."""
     final = final_state(dataset)
@@ -245,6 +268,7 @@ async def index_dataset(
             docs=by_tenant[key],
             dataset=dataset,
             final=final,
+            profile=profile,
         )
         written += count
         reused += int(was_reused)
@@ -291,16 +315,31 @@ async def _run_query(
     query: EvalQuery,
     indexed: IndexedCorpus,
     config: RunConfig,
+    evidence: list[QueryEvidence],
 ) -> ItemResult:
     started = time.perf_counter()
     asker = _asker_for(dataset, query)
     redaction = redact_pii(query.text)  # the same call, on the same text, as the service's turn
     identity = _identity_for(asker, indexed)
     retrieve_started = time.perf_counter()
+    pipeline = BASELINE_DENSE if config.retrieval is None else config.retrieval.config
     result = await retrieve_with_diagnostics(
-        deps, identity, redaction.text, top_k=config.depth_chunks
+        deps, identity, redaction.text, top_k=config.depth_chunks, config=pipeline, strict=True
     )
     retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
+    diagnostics = result.diagnostics
+    if diagnostics is not None:
+        evidence.append(
+            QueryEvidence(
+                leg_candidates={
+                    trace.stage: trace.n_out
+                    for trace in diagnostics.stages
+                    if trace.stage in pipeline.legs and not trace.skipped
+                },
+                stale_analyzer_chunks=diagnostics.stale_analyzer_chunks,
+                errored_stages=sum(1 for trace in diagnostics.stages if trace.error),
+            )
+        )
 
     chunk_docs = [chunk["doc_id"] for chunk in result.chunks]
     ranking = dedupe_doc_ranking(chunk_docs, limit=config.depth_docs)
@@ -338,9 +377,12 @@ async def _run_item(
     indexed: IndexedCorpus,
     config: RunConfig,
     answer_path: AnswerPath | None,
+    evidence: list[QueryEvidence],
 ) -> ItemResult:
     """The retrieval measurement of one query, plus its answer attempts in e2e mode."""
-    item = await _run_query(deps=deps, dataset=dataset, query=query, indexed=indexed, config=config)
+    item = await _run_query(
+        deps=deps, dataset=dataset, query=query, indexed=indexed, config=config, evidence=evidence
+    )
     if answer_path is None or query.expected is None:
         return item
     identity = _identity_for(_asker_for(dataset, query), indexed)
@@ -351,7 +393,40 @@ async def _run_item(
     return item.model_copy(update={"e2e": attempts})
 
 
-def summarize_run(manifest: RunManifest, items: Sequence[ItemResult]) -> RunSummary:
+def retrieval_counts(config: RunConfig, evidence: Sequence[QueryEvidence]) -> dict[str, int]:
+    """The per-leg yield of a retrieval-section run, as summary counts; refuses a run whose
+    keyword or identifier index plainly did not answer. A leg that produced no candidate for ANY
+    query, or a chunk stale under the analyzer on any query, means the run would be scored without
+    the leg it names: the run fails instead (strict only catches a leg that raises)."""
+    if config.retrieval is None:
+        return {}
+    legs = config.retrieval.config.legs
+    counts: dict[str, int] = {}
+    for leg in legs:
+        yielded = [e.leg_candidates.get(leg, 0) for e in evidence]
+        counts[f"leg_{leg}_queries_with_candidates"] = sum(1 for n in yielded if n)
+        counts[f"leg_{leg}_candidates"] = sum(yielded)
+        if not any(yielded):
+            raise EvalRunError(
+                f"the {leg} leg produced no candidates for any of {len(evidence)} queries; "
+                "the run would be scored without it"
+            )
+    stale = sum(e.stale_analyzer_chunks for e in evidence)
+    if stale:
+        raise EvalRunError(
+            f"{stale} chunks were indexed by another analyzer version than the query's; "
+            "the index is stale for this profile"
+        )
+    counts["stale_analyzer_chunks"] = 0
+    return counts
+
+
+def summarize_run(
+    manifest: RunManifest,
+    items: Sequence[ItemResult],
+    extra_counts: dict[str, int] | None = None,
+    stage_errors: int = 0,
+) -> RunSummary:
     """The summary, with every count derived from the items (nothing is carried separately)."""
     seed = manifest.seed
     metric_names = sorted({name for item in items for name in item.metrics})
@@ -384,7 +459,8 @@ def summarize_run(manifest: RunManifest, items: Sequence[ItemResult]) -> RunSumm
             "excluded_no_relevant": sum(1 for i in items if i.metrics.get("hit@1") is None),
             "hidden_leaks": hidden_leaks,
             "permission_violations": sum(i.permission_violations for i in items),
-            "stage_errors": 0,  # strict: a failed retrieval aborts the run instead of counting
+            "stage_errors": stage_errors,  # errored stage traces; strict runs abort on a leg error
+            **(extra_counts or {}),
         },
     )
 
@@ -420,6 +496,20 @@ async def execute_run(
     answer_alias = chat_alias or settings.chat_alias_synthesis
     if mode == "e2e" and answer_alias not in settings.allowed_chat_aliases:
         raise EvalRunError(f"chat alias {answer_alias!r} is not an allowed chat alias")
+    if mode == "e2e" and config.retrieval is not None:
+        raise EvalRunError(
+            "answer (e2e) mode runs the service's own retrieval; a retrieval: section applies to "
+            "retrieval mode only"
+        )
+    profile = (
+        None
+        if config.retrieval is None
+        else load_profile(
+            config.retrieval.profile,
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+        )
+    )
     identity_text = embedding_identity(settings.embedding_spec)
     queries = list(dataset.queries)[:limit]
     if not queries:
@@ -440,13 +530,15 @@ async def execute_run(
                 served_model_name=probed,
                 chunk_size=settings.chunk_size,
                 chunk_overlap=settings.chunk_overlap,
+                analyzer_version=None if profile is None else profile.analyzer_version,
+                chunker_version=None if profile is None else profile.chunker_version,
             )
             if use_cache:
                 store = EmbeddingStore(resolve_cache_dir(cache_dir))
                 caching = CachingModelProvider(env.models, store, identity_text)
                 caching.use_served_model(probed)
                 models = caching
-            indexed = await index_dataset(env, models, dataset, settings, fingerprint)
+            indexed = await index_dataset(env, models, dataset, settings, fingerprint, profile)
             deps = HarnessDeps(
                 settings=settings,
                 vectors=env.repos.vectors,
@@ -456,6 +548,7 @@ async def execute_run(
                     reset_timeout_s=settings.breaker_reset_seconds,
                 ),
                 skills=FileSkillLoader(),
+                profile=profile,
             )
             answer_path = (
                 build_answer_path(
@@ -464,8 +557,10 @@ async def execute_run(
                 if mode == "e2e"
                 else None
             )
+            evidence: list[QueryEvidence] = []
             items = [
                 await _run_item(
+                    evidence=evidence,
                     deps=deps,
                     dataset=dataset,
                     query=query,
@@ -493,7 +588,14 @@ async def execute_run(
             f"no response named the model behind chat alias {answer_alias!r}; the run is not "
             "trusted (the Gateway must send x-litellm-model-group, -id and -name)"
         )
-    canonical = canonical_config(config, settings)
+    canonical = canonical_config(
+        config,
+        settings,
+        profile,
+        limit=limit,
+        decision_split_overrides=bool(config.overrides)
+        and dataset.split == dataset.spec.decision_split,
+    )
     if mode == "e2e":  # a retrieval run keeps its config hash: only an answer run adds this
         canonical = {**canonical, "answer": {"chat_alias": answer_alias, "repeats": repeats}}
     manifest = RunManifest(
@@ -521,4 +623,13 @@ async def execute_run(
         seed=config.seed,
         repeats=repeats,
     )
-    return RunData(manifest=manifest, items=items, summary=summarize_run(manifest, items))
+    return RunData(
+        manifest=manifest,
+        items=items,
+        summary=summarize_run(
+            manifest,
+            items,
+            retrieval_counts(config, evidence),
+            sum(e.errored_stages for e in evidence),
+        ),
+    )
