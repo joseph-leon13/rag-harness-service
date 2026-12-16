@@ -29,7 +29,8 @@ What is built today, and what is planned:
 | One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; run end to end against local models, two checklist items open (see the ADR) |
 | Durable uploads: resume after a crash, retry of transient failures | Built |
 | OpenTelemetry traces and metrics, with a collector, trace viewer and metrics store in Compose | Built |
-| Published BEIR results, hybrid (BM25 + dense) retrieval | Planned |
+| Hybrid (BM25 + dense) retrieval, measured before and after on SciFact (see "Results") | Built, off by default |
+| Published BEIR results across more datasets, with cloud models | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
 
 ### Architecture
@@ -94,9 +95,55 @@ OpenTelemetry traces and metrics to a collector in Compose, viewed in Jaeger and
 
 ### Results
 
-No retrieval results are published yet. A table of BEIR scores (dense only, then hybrid, then with
-and without permission filtering) will go here, including what did not help. Until it exists, no
-quality claim is made.
+Retrieval before and after hybrid search, measured with `rag-eval` on the service's own retrieval
+(memory backend, embedding alias `embed` served by `openai/bge-m3`). These are development figures
+from a local model, not published benchmark results.
+
+| Dataset (test split) | Queries | Dense only | Keyword only (BM25) | Hybrid (RRF) | Hybrid minus dense, 95% CI |
+| --- | --- | --- | --- | --- | --- |
+| SciFact, nDCG@10 | 300 | 0.644 | 0.665 | **0.715** | +0.071 [+0.042, +0.101] |
+| SciFact, Recall@10 | 300 | 0.771 | 0.788 | **0.837** | +0.066 [+0.035, +0.102] |
+| Synthetic multi-tenant, nDCG@10 | 24 of 54 | 0.920 | 0.985 | **0.985** | +0.065 [+0.008, +0.129] |
+
+Hidden-document leaks and permission violations were zero in every run.
+
+- **The decision was registered first.** `benchmarks/decision_rules.yaml` (adopt if nDCG@10 rises
+  by at least 0.01 with a confidence interval above zero, no dataset drops by more than 0.02, and
+  zero leaks; thresholds still provisional) was committed before any hybrid run. SciFact is the
+  registered dataset; the rules returned **ADOPT**.
+- **The keyword leg behaves like standard BM25.** Keyword-only SciFact scores 0.665, in line with
+  the published BEIR BM25 figure (0.665) and inside the pre-registered band [0.615, 0.715]. The
+  exact match is partly coincidence: BEIR scored whole documents in Elasticsearch, while this
+  scores chunks with the service's own analyzer.
+- **Tuning used the train split only.** rrf_k was chosen from {10, 20, 40, 60, 100} on SciFact
+  train (best 10) and frozen in `benchmarks/configs/hybrid_rrf.yaml` before the single test run.
+
+What did not help, or is not settled:
+
+- **Some queries got worse.** On SciFact, hybrid lowered nDCG@10 on 37 of 300 queries and raised
+  it on 75 (188 unchanged). On 15 of the 37, dense-only had the right answer at rank 1; the worst
+  fell from 1.0 to 0.39. Fusion can lift a keyword match above the right answer.
+- **Tuning moved little.** Train nDCG@10 ranged from 0.731 to 0.742 across rrf_k; the best value
+  is the smallest in the grid, and the grid was not extended below 10. candidate_k had no effect,
+  because each leg already fetches 200 candidates.
+- **The synthetic set is near its ceiling.** Keyword-only already matches hybrid there, and 24
+  answerable questions give a wide interval; it is not part of the registered decision.
+- **One dataset is not a general claim.** SciFact rewards exact scientific terms, where keyword
+  search is strong. Other domains (FiQA, NFCorpus) are not measured yet.
+
+- **The service's hybrid defaults are not the measured setting.** The benchmark fused 200
+  candidates per leg with rrf_k 10; the service defaults to 50 candidates per leg
+  (`RETRIEVAL_CANDIDATE_K`) and rrf_k 60 (`RETRIEVAL_RRF_K`). Set `RETRIEVAL_RRF_K=10` to run the
+  measured fusion; the candidate depth difference is unmeasured.
+- **These runs used the in-memory backend.** The Postgres keyword search is a separate
+  implementation; its contract tests check its scores against the same reference within 1e-9
+  relative, and an eval test checks its metrics against the memory backend within 1e-9, both on
+  small fixtures. These figures were not produced on Postgres. The dense baseline predates the
+  chunking change; default chunking is byte-identical (a golden test pins it), so the comparison is
+  like for like.
+
+Hybrid stays **off by default** (`RETRIEVAL_LEXICAL_ENABLED=false`) until the owner turns it on;
+the frozen runs are in `benchmarks/baselines/`.
 
 Verified against **langgraph 1.2.25** (the version `uv.lock` resolves; check with
 `uv run python -c "import importlib.metadata as m; print(m.version('langgraph'))"`).
