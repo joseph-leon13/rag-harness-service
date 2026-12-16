@@ -71,8 +71,9 @@ def test_the_committed_configs_parse_to_the_documented_legs():
 
     assert dense is None
     assert lexical.config.legs == ("lexical",) and hybrid.config.legs == ("dense", "lexical")
+    assert (lexical.config.rrf_k, lexical.config.candidate_k) == (60, 50)
+    assert (hybrid.config.rrf_k, hybrid.config.candidate_k) == (10, 50)  # frozen after tuning
     for spec in (lexical, hybrid):
-        assert (spec.config.rrf_k, spec.config.candidate_k) == (60, 50)
         assert (spec.config.bm25_k1, spec.config.bm25_b) == (0.9, 0.4)
         assert spec.profile == "default" and not spec.config.identifier
 

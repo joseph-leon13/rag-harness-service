@@ -1,6 +1,11 @@
 # Dense and BM25 candidates fused by reciprocal rank fusion. Tune rrf_k and candidate_k on a
 # tuning split with `rag-eval run --set retrieval.rrf_k=20 ...`; edit this file only to freeze the
 # chosen values.
+#
+# Frozen before any test-split hybrid run: rrf_k 10, the best of {10, 20, 40, 60, 100} by nDCG@10 on
+# SciFact train (809 queries: 0.742, 0.741, 0.738, 0.733, 0.731). candidate_k was not tuned: each
+# leg already fetches depth_chunks (200) candidates, above every candidate_k tried, so it had no
+# effect on these runs.
 name: hybrid_rrf
 top_k: 10
 depth_chunks: 200
@@ -12,7 +17,7 @@ retrieval:
   dense: true
   lexical: true
   identifier: false
-  rrf_k: 60
+  rrf_k: 10
   candidate_k: 50
   bm25: {k1: 0.9, b: 0.4}
   profile: default
