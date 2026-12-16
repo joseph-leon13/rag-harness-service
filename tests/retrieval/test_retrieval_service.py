@@ -171,7 +171,7 @@ async def test_state_holding_diagnostics_round_trips_the_strict_checkpoint_serde
 # ---- modes, flags, the one read -----------------------------------------------------------------
 
 
-async def test_the_dense_default_adds_no_hybrid_modes(stack_factory):
+async def test_a_stack_without_a_profile_is_dense_only_and_adds_no_hybrid_modes(stack_factory):
     stack = stack_factory(synth_responder=lambda _m: ANSWER)
     await stack.seed("doc-a", DOC_TEXT)
 
@@ -214,6 +214,26 @@ async def test_a_failing_lexical_leg_degrades_the_turn_instead_of_failing_it(sta
     assert "retrieval_hybrid" not in response.execution_modes
     assert response.retrieval.degraded_legs == ["lexical"]
     assert "index unreachable" not in response.retrieval.model_dump_json()
+
+
+async def test_default_settings_serve_hybrid_and_a_failing_lexical_leg_degrades_not_fails(
+    stack_factory,
+):
+    # no retrieval_* override: the service default is hybrid, and the turn path is non-strict
+    stack = stack_factory(synth_responder=lambda _m: ANSWER, profile=tech_profile())
+    assert stack.settings.retrieval_lexical_enabled is True
+    await stack.seed("doc-a", DOC_TEXT)
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("index unreachable")
+
+    stack.vectors.search_lexical = boom
+
+    response = await stack.service.query(make_identity(), ask())
+
+    assert response.status is TurnStatus.ANSWERED
+    assert response.retrieval.degraded_legs == ["lexical"]
+    assert response.retrieved_doc_ids == ["doc-a"]
 
 
 async def test_the_lexical_killswitch_turns_the_leg_off_for_the_next_turn(stack_factory):

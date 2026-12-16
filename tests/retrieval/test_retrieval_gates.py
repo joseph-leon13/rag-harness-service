@@ -79,7 +79,7 @@ def test_the_default_container_loads_the_default_profile_and_shares_it_with_the_
 
     assert container.deps.profile is not None
     assert container.deps.profile.profile.name == "default"
-    assert container.settings.retrieval_lexical_enabled is False
+    assert container.settings.retrieval_lexical_enabled is True  # hybrid is the default
 
 
 def test_the_identifier_leg_needs_a_profile_with_identifier_specs():

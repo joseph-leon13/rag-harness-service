@@ -132,12 +132,13 @@ class Settings(BaseSettings):
     # for another.
     hitl_min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
 
-    # Retrieval pipeline (Phase 3). Defaults reproduce the Phase 2 dense-only behavior exactly.
+    # Retrieval pipeline. Defaults are the measured hybrid setting (dense + BM25, RRF k=10, 200
+    # candidates per leg). RETRIEVAL_LEXICAL_ENABLED=false restores dense-only retrieval exactly.
     domain_profile: str = "default"  # built-in profile name, or a path to a profile YAML
-    retrieval_lexical_enabled: bool = False
+    retrieval_lexical_enabled: bool = True
     retrieval_identifier_enabled: bool = False
-    retrieval_candidate_k: int = Field(default=50, ge=1, le=1000)  # per leg; max(this, top_k)
-    retrieval_rrf_k: int = Field(default=60, ge=1, le=1000)
+    retrieval_candidate_k: int = Field(default=200, ge=1, le=1000)  # per leg; max(this, top_k)
+    retrieval_rrf_k: int = Field(default=10, ge=1, le=1000)
     retrieval_bm25_k1: float = Field(default=0.9, ge=0.0, le=10.0)  # BEIR/Anserini defaults
     retrieval_bm25_b: float = Field(default=0.4, ge=0.0, le=1.0)
     retrieval_near_duplicate_cosine: float | None = Field(default=None, ge=0.5, le=1.0)

@@ -29,7 +29,7 @@ What is built today, and what is planned:
 | One model gateway (LiteLLM), alias-only, scoped key, with a free local-model profile ([ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md)) | Built; run end to end against local models, two checklist items open (see the ADR) |
 | Durable uploads: resume after a crash, retry of transient failures | Built |
 | OpenTelemetry traces and metrics, with a collector, trace viewer and metrics store in Compose | Built |
-| Hybrid (BM25 + dense) retrieval, measured before and after on SciFact (see "Results") | Built, off by default |
+| Hybrid (BM25 + dense) retrieval, measured before and after on SciFact (see "Results") | Built, on by default |
 | Published BEIR results across more datasets, with cloud models | Planned |
 | Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
 
@@ -131,10 +131,6 @@ What did not help, or is not settled:
 - **One dataset is not a general claim.** SciFact rewards exact scientific terms, where keyword
   search is strong. Other domains (FiQA, NFCorpus) are not measured yet.
 
-- **The service's hybrid defaults are not the measured setting.** The benchmark fused 200
-  candidates per leg with rrf_k 10; the service defaults to 50 candidates per leg
-  (`RETRIEVAL_CANDIDATE_K`) and rrf_k 60 (`RETRIEVAL_RRF_K`). Set `RETRIEVAL_RRF_K=10` to run the
-  measured fusion; the candidate depth difference is unmeasured.
 - **These runs used the in-memory backend.** The Postgres keyword search is a separate
   implementation; its contract tests check its scores against the same reference within 1e-9
   relative, and an eval test checks its metrics against the memory backend within 1e-9, both on
@@ -142,8 +138,9 @@ What did not help, or is not settled:
   chunking change; default chunking is byte-identical (a golden test pins it), so the comparison is
   like for like.
 
-Hybrid stays **off by default** (`RETRIEVAL_LEXICAL_ENABLED=false`) until the owner turns it on;
-the frozen runs are in `benchmarks/baselines/`.
+Hybrid is **on by default** with the measured fusion (rrf_k 10, 200 candidates per leg).
+`RETRIEVAL_LEXICAL_ENABLED=false` restores dense-only retrieval exactly. The frozen runs are in
+`benchmarks/baselines/`.
 
 Verified against **langgraph 1.2.25** (the version `uv.lock` resolves; check with
 `uv run python -c "import importlib.metadata as m; print(m.version('langgraph'))"`).
@@ -476,6 +473,8 @@ at least 32 characters.
 | `MODEL_TIMEOUT_SECONDS` | `60` | Read timeout per model call. |
 | `MODEL_MAX_ATTEMPTS` | `3` | Total attempts per model call. |
 | `RETRIEVAL_TOP_K` | `5` | Chunks retrieved per question. |
+| `RETRIEVAL_LEXICAL_ENABLED` | `true` | Hybrid retrieval (dense + BM25, RRF fusion). `false` restores dense-only retrieval exactly; with it off, the fusion, BM25 and candidate settings are ignored (dense-only uses the baseline values). |
+| `RETRIEVAL_RRF_K` / `RETRIEVAL_CANDIDATE_K` | `10` / `200` | RRF constant and candidates per leg: the measured setting. Used only while a second leg is on. |
 | `ENABLE_HITL_LOW_CONFIDENCE` | `true` | Deploy-time killswitch for the approval step. |
 | `HITL_MIN_CONFIDENCE` | `0.35` | Cosine threshold below which a human reviews. **Calibrate it** (below). |
 | `COMPACTION_TRIGGER_PAIRS` / `COMPACTION_KEEP_PAIRS` | `8` / `4` | History compaction; never splits a human/AI pair. |
@@ -513,7 +512,10 @@ review, too low and genuinely unsupported answers are never reviewed. The defaul
 chosen for the test embeddings, not for any production model. Before relying on the approval
 step, measure the score distribution of known-good and known-bad questions on your embedding
 model and set the threshold from that. Re-measure whenever the embedding model or its version
-changes. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag turns the step off.
+changes. Under hybrid retrieval the confidence is still the dense cosine, but it is the maximum
+over the FUSED top-k, which can be lower than the dense-only top-1 (fusion can push the best
+dense chunk out of the top-k). A threshold calibrated on dense-only retrieval may therefore pause
+more turns; recalibrate it on hybrid. `ENABLE_HITL_LOW_CONFIDENCE=false` or the `hitl_low_confidence` flag turns the step off.
 
 ## Telemetry
 
@@ -661,10 +663,10 @@ needs a real model is the manual checklist in
 `rag-eval` measures retrieval on a dataset and writes run artifacts. It runs the service's own
 retrieval: the same `redact_pii`, the same indexing function the ingestion service uses, the same
 `retrieve_with_diagnostics`. A config without a `retrieval:` section measures dense-only retrieval
-(today's default); `benchmarks/configs/lexical_only.yaml` and `hybrid_rrf.yaml` measure keyword-only
-and hybrid retrieval with a domain profile. A keyword or hybrid run fails when a configured leg
-returns nothing for every query, and records each leg's yield in its summary. It needs no FastAPI
-and never imports the API container.
+(the dense baseline, not the service default); `benchmarks/configs/lexical_only.yaml` and
+`hybrid_rrf.yaml` measure keyword-only and hybrid retrieval with a domain profile. A keyword or
+hybrid run fails when a configured leg returns nothing for every query, and records each leg's
+yield in its summary. It needs no FastAPI and never imports the API container.
 
 ```bash
 cp .env.example .env.eval     # then set GATEWAY_BASE_URL, GATEWAY_API_KEY (the eval host's own
@@ -760,6 +762,13 @@ Persistence and platform:
   tools registry (per-tool required clearance) exists but is not wired into the graph.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
 - No FIPS or GovCloud claim is made for any traffic or container ([ADR 0003](docs/adr/0003-fips-and-govcloud-not-configured-here.md)).
+
+Retrieval:
+
+- Documents ingested before profile-aware ingestion have no keyword postings and no analyzer
+  stamp. Dense retrieval still finds them; keyword search does not until they are re-ingested. The
+  `retrieval_stale_analyzer` mode and warning fire only when the lexical leg returns nothing for
+  the whole query, so in a mixed corpus the old documents are silently dense-only.
 
 Authorization gaps (known, not fixed):
 

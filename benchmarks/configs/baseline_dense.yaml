@@ -1,4 +1,4 @@
-# Dense-only retrieval as the service runs it today: the frozen "before" of every later change.
+# Dense-only retrieval (no retrieval: section): the frozen "before" of every later change.
 name: baseline_dense
 top_k: 10          # a gold document must rank within this to be a "hit" in its miss tag
 depth_chunks: 200  # chunks requested from retrieval per query

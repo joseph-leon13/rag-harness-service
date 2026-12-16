@@ -1,6 +1,6 @@
 """The run config file (`benchmarks/configs/*.yaml`) and the canonical config a manifest records.
 
-Today's file describes dense-only retrieval:
+A file without a `retrieval:` section describes dense-only retrieval:
 
     name: baseline_dense
     top_k: 10          # the k a gold document must rank within to count as a hit in its miss tag
@@ -11,7 +11,7 @@ Today's file describes dense-only retrieval:
       alias: embed
 
 An optional `retrieval:` section selects the staged pipeline (legs, fusion, BM25) and a domain
-profile; without it the run is today's dense-only retrieval, and its canonical config (hence its
+profile; without it the run is dense-only retrieval, and its canonical config (hence its
 `config_hash`) is exactly what it was before the section existed:
 
     retrieval:
@@ -92,7 +92,7 @@ class RunConfig:
     depth_docs: int
     seed: int
     embedding: EmbeddingSpec
-    retrieval: RetrievalSpec | None = None  # None: today's dense-only retrieval
+    retrieval: RetrievalSpec | None = None  # None: dense-only retrieval
     overrides: Mapping[str, Any] = field(default_factory=dict)  # `--set` values, recorded
 
 
@@ -237,10 +237,17 @@ def load_run_config(path: Path, set_values: Sequence[str] = ()) -> RunConfig:
 
 
 def settings_for(settings: Settings, config: RunConfig) -> Settings:
-    """The settings the run executes under: the environment's, with the config's embedding spec."""
+    """The settings the run executes under: the environment's, with the config's embedding spec.
+
+    A config without a `retrieval:` section measures dense-only retrieval over a profile-less
+    index, so the service's own retrieval (answer mode) must not run the lexical leg there: it
+    needs a loaded profile and postings that index does not have.
+    """
     spec = config.embedding
     return settings.model_copy(
         update={
+            "retrieval_lexical_enabled": settings.retrieval_lexical_enabled
+            and config.retrieval is not None,
             "embedding_alias": spec.alias,
             "embedding_dimensions": spec.dimensions,
             "embedding_query_prefix": spec.query_prefix,

@@ -80,15 +80,22 @@ def resolve_retrieval_config(settings: Settings, flags: Mapping[FlagName, bool])
     A flag missing from `flags` counts as enabled (the default), so only an explicit False turns
     a stage off."""
     diversity = flags.get(FlagName.RETRIEVAL_DIVERSITY, True)
+    lexical = settings.retrieval_lexical_enabled and flags.get(FlagName.RETRIEVAL_LEXICAL, True)
+    identifier = settings.retrieval_identifier_enabled and flags.get(
+        FlagName.RETRIEVAL_IDENTIFIER, True
+    )
+    # With only the dense leg there is nothing to fuse, so the fusion and BM25 settings are inert;
+    # they take the baseline values so turning the extra legs off (setting or flag) is exactly the
+    # dense-only configuration: same candidate depth, same recorded config hash.
+    fused = lexical or identifier
     return RetrievalConfig(
         dense=True,
-        lexical=settings.retrieval_lexical_enabled and flags.get(FlagName.RETRIEVAL_LEXICAL, True),
-        identifier=settings.retrieval_identifier_enabled
-        and flags.get(FlagName.RETRIEVAL_IDENTIFIER, True),
-        candidate_k=settings.retrieval_candidate_k,
-        rrf_k=settings.retrieval_rrf_k,
-        bm25_k1=settings.retrieval_bm25_k1,
-        bm25_b=settings.retrieval_bm25_b,
+        lexical=lexical,
+        identifier=identifier,
+        candidate_k=settings.retrieval_candidate_k if fused else BASELINE_DENSE.candidate_k,
+        rrf_k=settings.retrieval_rrf_k if fused else BASELINE_DENSE.rrf_k,
+        bm25_k1=settings.retrieval_bm25_k1 if fused else BASELINE_DENSE.bm25_k1,
+        bm25_b=settings.retrieval_bm25_b if fused else BASELINE_DENSE.bm25_b,
         near_duplicate_cosine=settings.retrieval_near_duplicate_cosine if diversity else None,
         max_chunks_per_doc=settings.retrieval_max_chunks_per_doc if diversity else None,
         mmr_lambda=settings.retrieval_mmr_lambda if diversity else None,

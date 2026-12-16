@@ -3,7 +3,7 @@ query as the service would, and turn the results into run artifacts.
 
 Retrieval mode measures retrieval through `harness.retrieval.retrieve_with_diagnostics` after the
 same `redact_pii` the service applies to a question. A config without a `retrieval:` section is
-today's dense-only retrieval over a legacy (profile-less) index; with one, the run loads the
+dense-only retrieval over a legacy (profile-less) index; with one, the run loads the
 profile, indexes every document with it (postings and version stamps), and retrieves through the
 staged pipeline under that configuration, strict: a degraded leg fails the run instead of being
 scored as dense-only. The index step goes through `pipelines.ingestion.indexing.index_document`,

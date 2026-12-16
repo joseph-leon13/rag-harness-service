@@ -141,8 +141,73 @@ def test_canonical_json_refuses_nan_and_keeps_unicode():
 # -------------------------------------------------------------- settings + flags -> config
 
 
-def test_default_settings_resolve_to_exactly_the_dense_baseline():
-    assert resolve_retrieval_config(make_settings(), {}) == BASELINE_DENSE
+def test_default_settings_resolve_to_the_measured_hybrid_configuration():
+    config = resolve_retrieval_config(make_settings(), {})
+
+    assert config.legs == ("dense", "lexical")
+    assert (config.rrf_k, config.candidate_k) == (10, 200)
+    assert (config.bm25_k1, config.bm25_b) == (0.9, 0.4)
+    assert config.identifier is False
+    assert config == dataclasses.replace(BASELINE_DENSE, lexical=True, rrf_k=10, candidate_k=200)
+
+
+def test_turning_lexical_off_resolves_to_exactly_the_dense_baseline():
+    # setting off, and the runtime flag off, each give the baseline the eval and golden pin:
+    # including the candidate depth and the config hash, which the hybrid defaults would change
+    off = make_settings(retrieval_lexical_enabled=False)
+    assert resolve_retrieval_config(off, {}) == BASELINE_DENSE
+    assert resolve_retrieval_config(off, {}).canonical() == BASELINE_DENSE.canonical()
+    flag_off = {FlagName.RETRIEVAL_LEXICAL: False}
+    assert resolve_retrieval_config(make_settings(), flag_off) == BASELINE_DENSE
+
+
+def test_fusion_settings_are_kept_while_any_second_leg_is_on():
+    # identifier on, lexical off: two legs still fuse, so the configured values must survive
+    settings = make_settings(
+        retrieval_lexical_enabled=False,
+        retrieval_identifier_enabled=True,
+        retrieval_rrf_k=33,
+        retrieval_candidate_k=77,
+        retrieval_bm25_k1=1.3,
+        retrieval_bm25_b=0.6,
+    )
+    config = resolve_retrieval_config(settings, {})
+    assert config.legs == ("dense", "identifier")
+    assert (config.rrf_k, config.candidate_k, config.bm25_k1, config.bm25_b) == (33, 77, 1.3, 0.6)
+    # the same with lexical on in settings and turned off by the runtime flag
+    via_flag = make_settings(
+        retrieval_identifier_enabled=True,
+        retrieval_rrf_k=33,
+        retrieval_candidate_k=77,
+        retrieval_bm25_k1=1.3,
+        retrieval_bm25_b=0.6,
+    )
+    config = resolve_retrieval_config(via_flag, {FlagName.RETRIEVAL_LEXICAL: False})
+    assert config.legs == ("dense", "identifier")
+    assert (config.rrf_k, config.candidate_k, config.bm25_k1, config.bm25_b) == (33, 77, 1.3, 0.6)
+
+
+def test_dense_only_ignores_every_fusion_and_bm25_setting():
+    settings = make_settings(
+        retrieval_lexical_enabled=False,
+        retrieval_candidate_k=77,
+        retrieval_rrf_k=33,
+        retrieval_bm25_k1=1.3,
+        retrieval_bm25_b=0.6,
+    )
+    config = resolve_retrieval_config(settings, {})
+    assert config == BASELINE_DENSE
+    assert config.canonical() == BASELINE_DENSE.canonical()
+
+
+def test_the_default_settings_are_the_measured_hybrid_values():
+    settings = make_settings()
+
+    assert settings.retrieval_lexical_enabled is True
+    assert settings.retrieval_identifier_enabled is False
+    assert (settings.retrieval_rrf_k, settings.retrieval_candidate_k) == (10, 200)
+    assert (settings.retrieval_bm25_k1, settings.retrieval_bm25_b) == (0.9, 0.4)
+    assert settings.domain_profile == "default"
 
 
 def test_settings_turn_stages_on_and_flags_can_only_turn_them_off():
@@ -153,7 +218,9 @@ def test_settings_turn_stages_on_and_flags_can_only_turn_them_off():
     assert resolve_retrieval_config(settings, off).legs == ("dense", "identifier")
     # a flag set True cannot turn a stage ON that the setting leaves off
     on = {name: True for name in RETRIEVAL_FLAGS}
-    assert resolve_retrieval_config(make_settings(), on).legs == ("dense",)
+    assert resolve_retrieval_config(make_settings(retrieval_lexical_enabled=False), on).legs == (
+        "dense",
+    )
 
 
 def test_the_diversity_flag_drops_all_three_diversity_knobs_together():

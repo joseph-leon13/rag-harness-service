@@ -31,12 +31,12 @@ MARKDOWN = (
 )
 
 
-def settings():
-    return make_settings(chunk_size=300, chunk_overlap=30)
+def settings(**overrides):
+    return make_settings(chunk_size=300, chunk_overlap=30, **overrides)
 
 
-def build_service(*, profile, embeddings=None, vectors=None):
-    cfg = settings()
+def build_service(*, profile, embeddings=None, vectors=None, lexical_retrieval=True):
+    cfg = settings(retrieval_lexical_enabled=lexical_retrieval)
     vectors = vectors or InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
     service = IngestionService(
@@ -121,9 +121,8 @@ async def test_a_markdown_table_cell_is_found_and_its_parent_is_stored() -> None
 
 
 async def test_a_profile_always_writes_lexical_data_even_with_lexical_retrieval_off() -> None:
-    assert settings().retrieval_lexical_enabled is False
     profile = default_profile()
-    service, vectors = build_service(profile=profile)
+    service, vectors = build_service(profile=profile, lexical_retrieval=False)
     await ingest(service, "notes.txt", b"Alpha beta gamma. " * 80)
 
     hits = await lexical_hits(vectors, profile, "alpha")

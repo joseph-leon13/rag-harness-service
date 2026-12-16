@@ -1,6 +1,7 @@
 """Why a gold document did not reach the answer: one tag per gold document of a query.
 
-Retrieval is dense-only today, so only the tags that follow from the index and the ranking exist:
+A run without a `retrieval:` section is dense-only, so only the tags that follow from the index
+and the ranking exist:
 
 - `absent_from_index`: the document was deleted, never indexed, or is not in the dataset;
 - `hidden_expected`: the document is above the asker's clearance or in another tenant, so the

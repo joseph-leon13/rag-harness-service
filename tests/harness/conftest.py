@@ -145,6 +145,11 @@ def stack_factory() -> StackFactory:
     ) -> Stack:
         # HITL is opt-in so unrelated tests never stop at a low-confidence review.
         setting_overrides.setdefault("enable_hitl_low_confidence", hitl)
+        # The service default is hybrid, and the lexical leg needs a loaded profile. A stack
+        # built without one is the dense-only stack; pass a profile (and ingest postings) to
+        # exercise the hybrid path.
+        if profile is None:
+            setting_overrides.setdefault("retrieval_lexical_enabled", False)
         settings = make_settings(**setting_overrides)
         synth_kwargs: dict[str, Any] = {
             "fail_with": synth_fail_with,

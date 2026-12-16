@@ -126,7 +126,7 @@ async def test_each_runtime_flag_turns_its_stage_off(flag, stage):
 
 
 def test_a_flag_can_only_turn_a_stage_off_never_on():
-    quiet = make_settings()  # the lexical and identifier legs are off in settings
+    quiet = make_settings(retrieval_lexical_enabled=False)  # the legs are off in settings
     assert resolve_retrieval_config(quiet, _flags()) == BASELINE_DENSE
 
 
