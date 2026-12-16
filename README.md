@@ -648,8 +648,16 @@ Exit codes: `0` ok; `1` a gate failed or a `doctor` check failed (Gateway, datab
 `benchmarks/baselines/ci-tiny/` was produced on the committed `tiny` fixture with a deterministic
 hashing embedder; a test reruns it and fails the build if the metrics move or a hidden document
 leaks. Numbers from a local-model run are development plumbing figures, not benchmark results. The
-miss tags that need the staged retrieval pipeline (`never_fetched`, `fused_out`, `filtered`) and
-the answer (e2e) mode come with it.
+miss tags that need the staged retrieval pipeline (`never_fetched`, `fused_out`, `filtered`) come
+with it.
+
+Answer mode: `rag-eval run ... --e2e [--repeats N] [--chat-alias A]` also asks the real `RagService`
+(memory checkpointer, human review off, `origin="eval"`, a fresh thread per attempt) each question
+that has an expected answer, and classifies the answers deterministically. The summary gets the
+per-outcome counts, the all-N-correct rate and the leak count; an answer that reveals a hidden value
+counts toward the hard-zero `hidden_leaks`. The chat alias's serving model is recorded in the
+manifest. An e2e run file holds question and passage text, so it stays in `.cache/rag-eval/`
+(gitignored) and `freeze` refuses it without `--include-answer-text`.
 
 ## Answer-quality scoring
 

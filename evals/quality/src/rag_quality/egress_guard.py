@@ -6,6 +6,10 @@ through Python sockets, background threads included: `requests`/urllib3 (DeepEva
 uploader), httpx and the OpenAI SDK, and asyncio connections. A new telemetry path in a future
 library version that uses those fails here instead of leaking.
 
+An allowed NAME (the Gateway host) is resolved through the guard, and the addresses it resolves to
+are allowed for connect() as well, because connect sees the address and not the name. Any other
+address stays refused. (A hosted service sharing the Gateway's address would also pass.)
+
 It does NOT cover:
 - UDP datagrams sent on an unconnected socket (`sendto`, `sendmsg`);
 - networking done in C below Python's socket module, e.g. grpcio's own resolver and transport;
@@ -34,11 +38,20 @@ class EgressDenied(OSError):
 class EgressLog:
     allowed_hosts: frozenset[str]
     denied: list[str] = field(default_factory=list)
+    resolved: set[str] = field(default_factory=set)  # addresses an allowed name resolved to
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def deny(self, target: str) -> None:
         with self._lock:
             self.denied.append(target)
+
+    def allow_addresses(self, addresses: Iterable[str]) -> None:
+        with self._lock:
+            self.resolved.update(addresses)
+
+    def is_resolved(self, host: str) -> bool:
+        with self._lock:
+            return host.lower() in self.resolved
 
 
 def _is_loopback(host: str) -> bool:
@@ -51,13 +64,15 @@ def _is_loopback(host: str) -> bool:
 
 
 def _host_allowed(host: str, log: EgressLog) -> bool:
-    return _is_loopback(host) or host.lower() in log.allowed_hosts
+    return _is_loopback(host) or host.lower() in log.allowed_hosts or log.is_resolved(host)
 
 
 @contextmanager
 def egress_guard(allowed_hosts: Iterable[str] = ()) -> Iterator[EgressLog]:
     """While active, only loopback and `allowed_hosts` (names or addresses) can be resolved or
-    connected to. Everything else raises `EgressDenied` and is recorded in the returned log."""
+    connected to. When an allowed NAME is resolved, the addresses it resolves to are allowed for
+    connect() too (connect sees the address, not the name); every other address stays refused.
+    Everything else raises `EgressDenied` and is recorded in the returned log."""
     log = EgressLog(allowed_hosts=frozenset(h.lower() for h in allowed_hosts))
     original_getaddrinfo = socket.getaddrinfo
     original_connect = socket.socket.connect
@@ -68,7 +83,11 @@ def egress_guard(allowed_hosts: Iterable[str] = ()) -> Iterator[EgressLog]:
         if host is not None and not _host_allowed(name, log):
             log.deny(f"resolve {name}")
             raise EgressDenied(f"egress denied: resolving {name}")
-        return original_getaddrinfo(host, *args, **kwargs)
+        result = original_getaddrinfo(host, *args, **kwargs)
+        if host is not None and name.lower() in log.allowed_hosts:
+            # connect() gets the resolved address, not the name: let those addresses through.
+            log.allow_addresses(str(entry[4][0]).lower() for entry in result)
+        return result
 
     def _check(address) -> None:
         if isinstance(address, tuple) and address:

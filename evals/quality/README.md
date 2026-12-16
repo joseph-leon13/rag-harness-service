@@ -17,6 +17,46 @@ uv sync
 uv run pytest
 ```
 
+## Scoring a run
+
+Input is a run directory written by the service's `rag-eval run --e2e` (`manifest.json`,
+`summary.json`, `items.jsonl` or `items.jsonl.gz`). Each item's first e2e attempt becomes one case.
+Refusal cases (reference null), items with no e2e attempts, attempts with no answer and attempts
+with no retrieved contexts (the answer is the canned insufficient-context reply) are skipped and
+counted. A missing required field fails with the file and line.
+
+```bash
+export QUALITY_GATEWAY_URL=http://localhost:4000/v1   # the Gateway's OpenAI-compatible root
+export QUALITY_GATEWAY_KEY_FILE=/path/to/key          # a path; the key is never an argument
+export QUALITY_JUDGE_ALIAS=judge
+uv run rag-quality score RUN_DIR --out OUT_DIR
+```
+
+It writes `OUT_DIR/scores.jsonl` (one row per case per metric: score, success, error, judge alias)
+and `OUT_DIR/summary.json` (per-metric mean, scored and errored counts, JSON-compliance rate,
+counts, library versions).
+
+- **DeepEval** (all with `model=` our judge): Faithfulness, AnswerRelevancy, ContextualPrecision,
+  ContextualRecall.
+- **RAGAS** (all with `llm=` our judge): Faithfulness, ContextPrecision, ContextRecall. None of
+  these needs embeddings, so none are built. RAGAS AnswerRelevancy needs embeddings and is skipped
+  (recorded in `skipped_metrics`).
+- A judge reply that does not parse is an error row with no score. It is never counted as 0.
+- JSON compliance = replies that parsed / all replies (DeepEval per reply; RAGAS per metric call,
+  since it parses inside its own client).
+
+**The gate.** `thresholds.yaml` holds a minimum mean per DeepEval metric and a minimum
+JSON-compliance rate, and a maximum error share per metric (`max_error_rate`, errors of any cause
+over all cases). The numbers are provisional. A metric with no scored case, or too many errored
+cases, fails.
+
+```bash
+QUALITY_RUN_DIR=RUN_DIR uv run pytest -m quality tests/test_answer_quality_gate.py
+```
+
+Without `-m quality` and `QUALITY_RUN_DIR` the gate test is skipped. The gate logic itself is tested
+in `tests/test_answer_quality.py` against a fake judge.
+
 ## Nothing leaves the machine
 
 Both libraries send anonymous usage events by default, and both fall back to a hosted model (OpenAI)

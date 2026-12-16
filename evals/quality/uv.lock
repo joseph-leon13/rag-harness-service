@@ -1546,6 +1546,7 @@ dependencies = [
     { name = "deepeval" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
     { name = "ragas" },
 ]
 
@@ -1554,6 +1555,7 @@ requires-dist = [
     { name = "deepeval", specifier = "==4.3.7" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-asyncio", specifier = "==1.5.0" },
+    { name = "pyyaml", specifier = "==6.0.5" },
     { name = "ragas", specifier = "==0.4.4" },
 ]
 

@@ -179,3 +179,79 @@ def test_this_package_never_imports_the_service():
                 names = [node.module]
             offenders += [f"{path.name}: {n}" for n in names if n.startswith("rag_harness_service")]
     assert offenders == []
+
+
+def test_an_allowed_gateway_name_may_connect_to_the_address_it_resolves_to(monkeypatch):
+    """connect() sees the resolved address, not the name: the guard must let that address through
+    after an allowed name resolved to it, and keep refusing every other address and name."""
+    import socket
+
+    connected: list[object] = []
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.7", 4000))],
+    )
+    monkeypatch.setattr(socket.socket, "connect", lambda self, address: connected.append(address))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: 0)
+
+    with egress_guard(allowed_hosts=["gateway.test"]) as log:
+        with pytest.raises(EgressDenied):
+            socket.socket().connect(("192.0.2.7", 4000))  # not resolved yet: refused
+        socket.getaddrinfo("gateway.test", 4000)
+        socket.socket().connect(("192.0.2.7", 4000))
+        assert socket.socket().connect_ex(("192.0.2.7", 4000)) == 0
+        with pytest.raises(EgressDenied):
+            socket.socket().connect(("192.0.2.8", 4000))  # a different address
+        with pytest.raises(EgressDenied):
+            socket.getaddrinfo("other.test", 4000)  # a different name
+
+    assert connected == [("192.0.2.7", 4000)]
+    assert sorted(log.denied) == ["connect 192.0.2.7", "connect 192.0.2.8", "resolve other.test"]
+
+
+def test_an_allowed_name_resolving_to_a_listening_local_socket_connects(monkeypatch):
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        real = socket.getaddrinfo
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, *a, **k: real("127.0.0.1", port, type=socket.SOCK_STREAM),
+        )
+        with egress_guard(allowed_hosts=["gateway.test"]) as log:
+            address = socket.getaddrinfo("gateway.test", port)[0][4]
+            with socket.create_connection(address[:2], timeout=5):
+                pass
+    assert log.denied == []
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, []),
+        ({"QUALITY_GATEWAY_URL": ""}, []),
+        ({"QUALITY_GATEWAY_URL": "http://gateway:4000/v1"}, ["gateway"]),
+        ({"QUALITY_GATEWAY_URL": "https://gw.internal.example/v1"}, ["gw.internal.example"]),
+    ],
+)
+def test_the_session_guard_allows_only_the_configured_judge_gateway(environ, expected):
+    from conftest import session_allowed_hosts
+
+    assert session_allowed_hosts(environ) == expected
+
+
+def test_the_gate_test_does_not_nest_a_second_guard():
+    """Guards stack: a nested guard can only narrow the session guard, so it would refuse a
+    non-loopback Gateway. The Gateway is allowed by the session guard instead."""
+    source = (HERE / "test_answer_quality_gate.py").read_text(encoding="utf-8")
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "egress_guard"
+    ]
+    assert calls == []

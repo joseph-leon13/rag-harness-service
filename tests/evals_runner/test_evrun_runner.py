@@ -280,13 +280,11 @@ def test_the_final_state_applies_the_lifecycle_in_order():
     }
 
 
-async def test_answer_mode_and_bad_arguments_are_refused(tmp_path):
+async def test_bad_arguments_are_refused(tmp_path):
     env = make_env()
     dataset = load_dataset("tiny")
     config = parse_run_config(CONFIG)
 
-    with pytest.raises(EvalRunError, match="e2e"):
-        await execute_run(env, dataset, config, mode="e2e", cache_dir=tmp_path)
     with pytest.raises(EvalRunError, match="limit"):
         await execute_run(env, dataset, config, limit=0, cache_dir=tmp_path)
     empty = replace(dataset, queries=[])

@@ -169,11 +169,20 @@ def load_run(directory: Path) -> RunData:
     return RunData(manifest=manifest, items=items, summary=summary)
 
 
-def freeze(run_dir: Path, baselines_root: Path, name: str) -> Path:
-    """Copy a validated run to `<baselines>/<name>/` with `items.jsonl.gz`. Never overwrites."""
+def freeze(
+    run_dir: Path, baselines_root: Path, name: str, *, include_answer_text: bool = False
+) -> Path:
+    """Copy a validated run to `<baselines>/<name>/` with `items.jsonl.gz`. Never overwrites.
+    A run with answer attempts holds question and passage text and is refused unless
+    `include_answer_text` says the text may be published."""
     if not _BASELINE_NAME_RE.fullmatch(name):
         raise ValueError("baseline name must match ^[a-z0-9][a-z0-9._-]{0,63}$")
     run = load_run(run_dir)  # refuses a run that does not validate
+    if not include_answer_text and any(item.e2e for item in run.items):
+        raise ValueError(
+            "this run holds question and passage text (answer attempts); "
+            "pass include_answer_text to freeze it anyway"
+        )
     items_text = "".join(_json_line(_dump(item)) + "\n" for item in run.items)
     return _publish(
         {

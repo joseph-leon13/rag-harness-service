@@ -1,0 +1,10 @@
+# PROVISIONAL: placeholder numbers, to be re-set from a measured baseline on the real judge
+# alias. They are not yet evidence of acceptable quality.
+provisional: true
+deepeval_min_mean:
+  faithfulness: 0.70
+  answer_relevancy: 0.70
+  contextual_precision: 0.60
+  contextual_recall: 0.60
+min_json_compliance: 0.95
+max_error_rate: 0.10

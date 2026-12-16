@@ -112,10 +112,19 @@ class RunManifest(_Frozen):
 
 
 class E2EAttempt(_Frozen):
+    """One answer attempt. Unlike every other run field it carries TEXT: the question, the
+    passages the model was given and its answer. Such a run file is local (`.cache/rag-eval`,
+    gitignored) and `rag-eval freeze` refuses it unless told to include the text."""
+
     outcome: Outcome
     leak: bool
     answer: str
     latency_ms: float
+    question: str  # the redacted question exactly as the service used it
+    contexts: list[str]  # the redacted text of the chunks given to the model, in prompt order
+    reference: (
+        str | None
+    )  # the first expected value (the canonical answer); None for an expected refusal
 
 
 class ItemResult(_Frozen):

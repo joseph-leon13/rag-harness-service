@@ -7,8 +7,12 @@ dependencies = [
     "deepeval==4.3.7",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
+    "pyyaml==6.0.5",
     "ragas==0.4.4",
 ]
+
+[project.scripts]
+rag-quality = "rag_quality.cli:main"
 
 [build-system]
 requires = ["hatchling==1.29.0"]
@@ -21,6 +25,9 @@ packages = ["src/rag_quality"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "quality: model-judged answer-quality gate; needs -m quality and QUALITY_RUN_DIR",
+]
 # DeepEval's own pytest plugin would import deepeval before conftest applies the local-only
 # environment (it freezes some paths at import). The gate does not need it: it is switched off.
 addopts = "-p no:cacheprovider -p no:deepeval"

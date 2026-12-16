@@ -5,7 +5,9 @@ Retrieval mode measures TODAY's dense-only retrieval (`harness.retrieval.retriev
 after the same `redact_pii` the service applies to a question. The index step goes through
 `pipelines.ingestion.indexing.index_document`, the function the ingestion service itself calls.
 
-Answer (e2e) mode is the next slice: `execute_run` is its seam (`mode="e2e"` is refused until then).
+Answer (e2e) mode (`mode="e2e"`, see `evals/e2e.py`) additionally asks `RagService` each question
+that has an expected answer, `repeats` times, and classifies the answers.
+
 The staged pipeline's miss tags (`never_fetched`, `fused_out`, `filtered`) wait for that pipeline;
 see `evals/miss_tags.py`.
 """
@@ -27,6 +29,14 @@ from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.evals.datasets.cache import resolve_cache_dir
 from rag_harness_service.evals.datasets.model import Asker, CorpusDoc, EvalQuery, LoadedDataset
+from rag_harness_service.evals.e2e import (
+    AnswerPath,
+    AnswerRunError,
+    answer_attempts,
+    build_answer_path,
+    e2e_leak_count,
+    summarize_e2e,
+)
 from rag_harness_service.evals.embedding_cache import (
     CachingModelProvider,
     EmbeddingStore,
@@ -266,6 +276,14 @@ def _permission_violations(
     return violations
 
 
+def _identity_for(asker: Asker, indexed: IndexedCorpus) -> Identity:
+    return Identity(
+        tenant_id=indexed.tenant_ids[asker.tenant_key],
+        user_id=asker.user_id,
+        clearance=asker.clearance,
+    )
+
+
 async def _run_query(
     *,
     deps: HarnessDeps,
@@ -277,11 +295,7 @@ async def _run_query(
     started = time.perf_counter()
     asker = _asker_for(dataset, query)
     redaction = redact_pii(query.text)  # the same call, on the same text, as the service's turn
-    identity = Identity(
-        tenant_id=indexed.tenant_ids[asker.tenant_key],
-        user_id=asker.user_id,
-        clearance=asker.clearance,
-    )
+    identity = _identity_for(asker, indexed)
     retrieve_started = time.perf_counter()
     result = await retrieve_with_diagnostics(
         deps, identity, redaction.text, top_k=config.depth_chunks
@@ -316,6 +330,27 @@ async def _run_query(
     )
 
 
+async def _run_item(
+    *,
+    deps: HarnessDeps,
+    dataset: LoadedDataset,
+    query: EvalQuery,
+    indexed: IndexedCorpus,
+    config: RunConfig,
+    answer_path: AnswerPath | None,
+) -> ItemResult:
+    """The retrieval measurement of one query, plus its answer attempts in e2e mode."""
+    item = await _run_query(deps=deps, dataset=dataset, query=query, indexed=indexed, config=config)
+    if answer_path is None or query.expected is None:
+        return item
+    identity = _identity_for(_asker_for(dataset, query), indexed)
+    try:
+        attempts = await answer_attempts(answer_path, identity, query)
+    except AnswerRunError as error:
+        raise EvalRunError(str(error)) from None
+    return item.model_copy(update={"e2e": attempts})
+
+
 def summarize_run(manifest: RunManifest, items: Sequence[ItemResult]) -> RunSummary:
     """The summary, with every count derived from the items (nothing is carried separately)."""
     seed = manifest.seed
@@ -329,6 +364,9 @@ def summarize_run(manifest: RunManifest, items: Sequence[ItemResult]) -> RunSumm
 
     tags = sorted({tag for item in items for tag in item.tags})
     miss_counts = Counter(tag for item in items for tag in item.miss_tags.values())
+    # An answer that reveals a hidden value is a leak like a retrieved one: it counts toward the
+    # hard-zero `hidden_leaks`, so every gate and comparison that reads it sees answer leaks too.
+    hidden_leaks = sum(len(i.hidden_leaks) for i in items) + e2e_leak_count(items)
     latency = {"total": latency_percentiles([item.total_ms for item in items])}
     for stage in sorted({stage for item in items for stage in item.stage_ms}):
         latency[stage] = latency_percentiles([item.stage_ms[stage] for item in items])
@@ -340,10 +378,11 @@ def summarize_run(manifest: RunManifest, items: Sequence[ItemResult]) -> RunSumm
         by_tag={tag: summaries([i for i in items if tag in i.tags]) for tag in tags},
         miss_tag_counts=dict(sorted(miss_counts.items())),
         latency_ms=latency,
+        e2e=summarize_e2e(items),
         counts={
             "queries": len(items),
             "excluded_no_relevant": sum(1 for i in items if i.metrics.get("hit@1") is None),
-            "hidden_leaks": sum(len(i.hidden_leaks) for i in items),
+            "hidden_leaks": hidden_leaks,
             "permission_violations": sum(i.permission_violations for i in items),
             "stage_errors": 0,  # strict: a failed retrieval aborts the run instead of counting
         },
@@ -364,18 +403,29 @@ async def execute_run(
     use_cache: bool = True,
     limit: int | None = None,
     run_id: str | None = None,
+    repeats: int = 1,
+    chat_alias: str | None = None,
 ) -> RunData:
-    """Index, retrieve, summarize. The caller owns the environment (`open` / `aclose`) and writes
-    the result with `evals.runs.storage.write_run`."""
-    if mode != "retrieval":
-        raise EvalRunError("answer (e2e) mode is not implemented yet; use mode='retrieval'")
+    """Index, retrieve, summarize; in e2e mode also answer every question that has an expected
+    answer `repeats` times through `RagService` under `chat_alias` (default: the synthesis alias).
+    The caller owns the environment (`open` / `aclose`) and writes the result with
+    `evals.runs.storage.write_run`. An e2e run file holds question and passage text."""
     if limit is not None and limit < 1:
         raise EvalRunError("limit must be at least 1")
+    if repeats < 1:
+        raise EvalRunError("repeats must be at least 1")
+    if mode != "e2e" and (repeats != 1 or chat_alias is not None):
+        raise EvalRunError("repeats and chat_alias apply to answer (e2e) mode only")
     settings = settings_for(env.settings, config)
+    answer_alias = chat_alias or settings.chat_alias_synthesis
+    if mode == "e2e" and answer_alias not in settings.allowed_chat_aliases:
+        raise EvalRunError(f"chat alias {answer_alias!r} is not an allowed chat alias")
     identity_text = embedding_identity(settings.embedding_spec)
     queries = list(dataset.queries)[:limit]
     if not queries:
         raise EvalRunError("the dataset split holds no queries")
+    if mode == "e2e" and not any(query.expected is not None for query in queries):
+        raise EvalRunError("answer (e2e) mode needs queries with expected answers; none have one")
     store: EmbeddingStore | None = None
     try:
         with record_served_models() as record:
@@ -407,13 +457,28 @@ async def execute_run(
                 ),
                 skills=FileSkillLoader(),
             )
+            answer_path = (
+                build_answer_path(
+                    deps=deps, repos=env.repos, chat_alias=answer_alias, repeats=repeats
+                )
+                if mode == "e2e"
+                else None
+            )
             items = [
-                await _run_query(
-                    deps=deps, dataset=dataset, query=query, indexed=indexed, config=config
+                await _run_item(
+                    deps=deps,
+                    dataset=dataset,
+                    query=query,
+                    indexed=indexed,
+                    config=config,
+                    answer_path=answer_path,
                 )
                 for query in queries
             ]
-            served = record.complete_models()
+            try:
+                served = record.complete_models()
+            except ValueError as error:
+                raise EvalRunError(f"the served models cannot be recorded: {error}") from None
     finally:
         if store is not None:
             store.close()
@@ -423,11 +488,18 @@ async def execute_run(
             "the embedding alias was served by a different model than the probe named; "
             "the run is not trusted"
         )
+    if mode == "e2e" and answer_alias not in {m.alias for m in served}:
+        raise EvalRunError(
+            f"no response named the model behind chat alias {answer_alias!r}; the run is not "
+            "trusted (the Gateway must send x-litellm-model-group, -id and -name)"
+        )
     canonical = canonical_config(config, settings)
+    if mode == "e2e":  # a retrieval run keeps its config hash: only an answer run adds this
+        canonical = {**canonical, "answer": {"chat_alias": answer_alias, "repeats": repeats}}
     manifest = RunManifest(
         run_id=run_id or new_run_id(),
         created_at=datetime.now(UTC),
-        kind="retrieval",
+        kind=mode,
         dataset=DatasetRef(
             name=dataset.spec.name,
             version=dataset.spec.version,
@@ -447,5 +519,6 @@ async def execute_run(
         depth_chunks=config.depth_chunks,
         depth_docs=config.depth_docs,
         seed=config.seed,
+        repeats=repeats,
     )
     return RunData(manifest=manifest, items=items, summary=summarize_run(manifest, items))

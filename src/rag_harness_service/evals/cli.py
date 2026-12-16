@@ -8,6 +8,10 @@ names only the database.
 Running a config needs the eval host's env file (default `.env.eval`: GATEWAY_BASE_URL,
 GATEWAY_API_KEY with the eval host's own scoped key, EMBEDDING_ALIAS, and for Postgres
 DATABASE_URL naming a database that ends in `_eval`).
+
+`run --e2e [--repeats N] [--chat-alias A]` also answers every question through the service's own
+answer path. Such a run file holds question and passage text: it stays local (`.cache/rag-eval`,
+gitignored) and `freeze` refuses it without `--include-answer-text`.
 """
 
 import argparse
@@ -31,6 +35,7 @@ from rag_harness_service.evals.datasets.cache import (
     resolve_cache_dir,
 )
 from rag_harness_service.evals.datasets.registry import DATASETS, get_spec, load_dataset
+from rag_harness_service.evals.e2e import OUTCOMES
 from rag_harness_service.evals.embedding_cache import EmbeddingCacheError
 from rag_harness_service.evals.environment import (
     DEFAULT_ENV_FILE,
@@ -163,6 +168,9 @@ async def _execute(
             cache_dir=args.cache_dir,
             use_cache=not args.no_embedding_cache,
             limit=getattr(args, "limit", None),
+            mode="e2e" if getattr(args, "e2e", False) else "retrieval",
+            repeats=getattr(args, "repeats", 1),
+            chat_alias=getattr(args, "chat_alias", None),
         )
     finally:
         await env.aclose()
@@ -178,6 +186,14 @@ def _print_headline(data: RunData) -> None:
         f"  queries={counts['queries']} hidden_leaks={counts['hidden_leaks']} "
         f"permission_violations={counts['permission_violations']}"
     )
+    answers = data.summary.e2e
+    if answers is not None:
+        outcomes = " ".join(f"{name}={answers[name]:g}" for name in OUTCOMES)
+        print(f"  answers: {outcomes}")
+        print(
+            f"  all_n_correct_rate={answers['all_n_correct_rate']:.4f} "
+            f"leak_count={answers['leak_count']:g}"
+        )
 
 
 def _run(args: argparse.Namespace, model_provider: ModelProvider | None) -> int:
@@ -215,7 +231,9 @@ def _gate(args: argparse.Namespace, model_provider: ModelProvider | None) -> int
 
 def _freeze(args: argparse.Namespace) -> int:
     with _as_refusal():
-        frozen = freeze(args.run, args.baselines_dir, args.name)
+        frozen = freeze(
+            args.run, args.baselines_dir, args.name, include_answer_text=args.include_answer_text
+        )
     print(f"frozen: {frozen}")
     return EXIT_OK
 
@@ -296,6 +314,11 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dataset", required=True)
     run.add_argument("--split", default=None, help="default: the dataset's decision split")
     run.add_argument("--limit", type=int, default=None, help="only the first N queries")
+    run.add_argument(
+        "--e2e", action="store_true", help="also answer each question through RagService"
+    )
+    run.add_argument("--repeats", type=int, default=1, help="answer attempts per query (--e2e)")
+    run.add_argument("--chat-alias", default=None, help="chat alias for answers (--e2e)")
     add_execution_options(run)
     run.set_defaults(handler=_run, needs_provider=True)
 
@@ -321,6 +344,11 @@ def _build_parser() -> argparse.ArgumentParser:
     freeze_parser.add_argument("run", type=Path)
     freeze_parser.add_argument("--name", required=True)
     freeze_parser.add_argument("--baselines-dir", type=Path, default=DEFAULT_BASELINES)
+    freeze_parser.add_argument(
+        "--include-answer-text",
+        action="store_true",
+        help="freeze an e2e run although it holds question and passage text",
+    )
     freeze_parser.set_defaults(handler=_freeze)
 
     doctor = commands.add_parser("doctor", help="check the environment", parents=[shared])

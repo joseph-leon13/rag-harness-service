@@ -50,6 +50,9 @@ dev = [
     "import-linter==2.17",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
+    # Dev-only cross-check of our ranking metrics against trec_eval (tests/evals_metrics). It
+    # carries a non-commercial license note, so it must never become a runtime dependency.
+    "pytrec-eval-terrier==0.5.11",
     "ruff==0.17.6",
 ]
 

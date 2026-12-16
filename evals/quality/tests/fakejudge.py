@@ -38,7 +38,9 @@ def example_for(schema: dict[str, Any], defs: dict[str, Any] | None = None) -> A
 
 
 class FakeJudge:
-    def __init__(self) -> None:
+    def __init__(self, raw_content: str | None = None) -> None:
+        """`raw_content`, when given, is returned verbatim as the reply instead of a valid schema
+        instance (to simulate a judge that breaks JSON)."""
         self.requests: list[dict[str, Any]] = []
         judge = self
 
@@ -53,6 +55,8 @@ class FakeJudge:
                 judge.requests.append(body)
                 schema = (body.get("response_format") or {}).get("json_schema", {}).get("schema")
                 content = json.dumps(example_for(schema)) if schema else "yes"
+                if raw_content is not None:
+                    content = raw_content
                 payload = {
                     "id": "chatcmpl-fake",
                     "object": "chat.completion",
