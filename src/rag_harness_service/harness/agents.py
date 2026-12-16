@@ -43,12 +43,14 @@ from rag_harness_service.harness.state import (
     ApprovalPayload,
     HarnessState,
 )
-from rag_harness_service.models.domain import ExecutionMode, RetrievedChunk, TurnStatus
+from rag_harness_service.models.domain import ExecutionMode, TurnStatus
+from rag_harness_service.retrieval.contracts import RetrievalDiagnostics
 
 logger = logging.getLogger(__name__)
 
 NOSTREAM_TAG: Final = "nostream"
 SNIPPET_CHARS: Final = 200
+LEG_NAMES: Final = frozenset({"dense", "lexical", "identifier"})
 
 
 def require_context(runtime: Runtime[HarnessContext]) -> HarnessContext:
@@ -67,8 +69,13 @@ def with_mode(state: HarnessState, *modes: ExecutionMode) -> list[str]:
     return current
 
 
-def retrieval_confidence(chunks: list[RetrievedChunk]) -> float:
-    return max((chunk["score"] for chunk in chunks), default=0.0)
+def legs_run(diagnostics: RetrievalDiagnostics) -> list[str]:
+    """The candidate legs that ran to completion (neither skipped nor failed)."""
+    return [
+        trace.stage
+        for trace in diagnostics.stages
+        if trace.stage in LEG_NAMES and not trace.skipped and trace.error is None
+    ]
 
 
 def build_approval_payload(state: HarnessState, threshold: float) -> ApprovalPayload:
@@ -133,10 +140,15 @@ def make_retrieve_node(deps: HarnessDeps):
     async def retrieve(state: HarnessState, runtime: Runtime[HarnessContext]) -> dict[str, Any]:
         ctx = require_context(runtime)
         result = await retrieve_with_diagnostics(
-            deps, ctx.identity, state["effective_question"], top_k=ctx.top_k
+            deps,
+            ctx.identity,
+            state["effective_question"],
+            top_k=ctx.top_k,
+            config=ctx.retrieval,
         )
         chunks = result.chunks
-        confidence = retrieval_confidence(chunks)
+        confidence = result.confidence  # the dense cosine, never a fused or lexical number
+        diagnostics = result.diagnostics
         # Empty retrieval never asks a human to review nothing: it goes straight to synthesize.
         needs_review = bool(
             ctx.hitl_enabled
@@ -155,9 +167,25 @@ def make_retrieve_node(deps: HarnessDeps):
                 ctx.identity.tenant_id,
                 embedding_identity(deps.settings.embedding_spec),
             )
+        public_diagnostics: dict[str, Any] = {}
+        if diagnostics is not None:
+            public_diagnostics = diagnostics.to_public()
+            if len(legs_run(diagnostics)) > 1:
+                modes.append(ExecutionMode.RETRIEVAL_HYBRID)
+            if diagnostics.stale_analyzer_chunks > 0:
+                modes.append(ExecutionMode.RETRIEVAL_STALE_ANALYZER)
+                logger.warning(
+                    "%d readable chunk(s) were indexed by another analyzer version "
+                    "(tenant=%s); re-ingest to refresh them",
+                    diagnostics.stale_analyzer_chunks,
+                    ctx.identity.tenant_id,
+                )
+            if diagnostics.degraded_legs:
+                modes.append(ExecutionMode.RETRIEVAL_DEGRADED)
         return {
             "retrieved": chunks,
             "confidence": confidence,
+            "retrieval_diagnostics": public_diagnostics,
             "needs_review": needs_review,
             "retrieval_attempts": state["retrieval_attempts"] + 1,
             "execution_modes": with_mode(state, *modes),

@@ -27,6 +27,28 @@ class QueryRequest(BaseModel):
     skill: StorableText | None = Field(default=None, max_length=64)
 
 
+class StageTimingOut(BaseModel):
+    stage: str
+    duration_ms: float
+    n_in: int
+    n_out: int
+    skipped: bool = False
+    dropped: dict[str, int] = Field(default_factory=dict)
+    error: str | None = None  # exception type name of a failed optional leg; never a message
+
+
+class RetrievalDiagnosticsOut(BaseModel):
+    """How the answer's context was found. Counts, timings and names only: never any text."""
+
+    config_hash: str
+    total_ms: float
+    stages: list[StageTimingOut]
+    stale_embedding_chunks: int = 0
+    stale_analyzer_chunks: int = 0
+    degraded_legs: list[str] = Field(default_factory=list)
+    permission_violations: int = 0
+
+
 class QueryResponse(BaseModel):
     thread_id: str  # external id, never prefixed
     trace_id: str | None
@@ -39,6 +61,7 @@ class QueryResponse(BaseModel):
     confidence: float | None = None
     execution_modes: list[str] = Field(default_factory=list)
     interrupt: dict[str, Any] | None = None  # ApprovalPayload when status=awaiting_approval
+    retrieval: RetrievalDiagnosticsOut | None = None
 
 
 class ResumeRequest(BaseModel):

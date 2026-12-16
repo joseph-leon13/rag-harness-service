@@ -169,9 +169,14 @@ async def test_stream_final_matches_the_non_stream_response_shape(stack_factory)
     identity = make_identity()
     streamed = (await collect(stack, ask(thread_id="s1")))[-1].response
     plain = await stack.service.query(identity, ask(thread_id="p1"))
-    assert streamed.model_dump(exclude={"trace_id", "thread_id"}) == plain.model_dump(
-        exclude={"trace_id", "thread_id"}
-    )
+    skipped = {"trace_id", "thread_id", "retrieval"}
+    assert streamed.model_dump(exclude=skipped) == plain.model_dump(exclude=skipped)
+    # the diagnostics agree on everything but the wall-clock timings
+    assert streamed.retrieval is not None and plain.retrieval is not None
+    assert streamed.retrieval.config_hash == plain.retrieval.config_hash
+    assert [(s.stage, s.n_in, s.n_out, s.skipped) for s in streamed.retrieval.stages] == [
+        (s.stage, s.n_in, s.n_out, s.skipped) for s in plain.retrieval.stages
+    ]
 
 
 # ---- message_text: some providers return chunks with list content ---------------------------

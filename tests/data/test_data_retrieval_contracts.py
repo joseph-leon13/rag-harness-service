@@ -44,6 +44,7 @@ from rag_harness_service.retrieval.contracts import (
     Candidate,
     RetrievalDiagnostics,
     RetrievalRequest,
+    StageTrace,
 )
 from tests.fakes import make_settings
 
@@ -341,11 +342,49 @@ def test_a_candidate_key_is_doc_then_chunk():
     assert candidate.key == ("d", "d#00000") and candidate.fused_score is None
 
 
-def test_to_public_belongs_to_slice_r():
-    diagnostics = RetrievalDiagnostics(config_hash="h", total_ms=1.0, stages=())
+def test_to_public_holds_only_plain_values_and_never_the_captured_ids():
+    diagnostics = RetrievalDiagnostics(
+        config_hash="h",
+        total_ms=1.23456,
+        stages=(
+            StageTrace(
+                stage="verify",
+                duration_ms=0.5,
+                n_in=2,
+                n_out=1,
+                dropped={"tenant": 1},
+                captured=("secret-chunk-id",),
+            ),
+            StageTrace(stage="lexical", duration_ms=0.1, n_in=0, n_out=0, error="OSError"),
+        ),
+        stale_embedding_chunks=3,
+        degraded_legs=("lexical",),
+    )
 
-    with pytest.raises(NotImplementedError, match="slice R"):
-        diagnostics.to_public()
+    public = diagnostics.to_public()
+
+    assert public["stages"][0] == {
+        "stage": "verify",
+        "duration_ms": 0.5,
+        "n_in": 2,
+        "n_out": 1,
+        "skipped": False,
+        "error": None,
+        "dropped": {"tenant": 1},
+    }
+    assert public["stages"][1]["error"] == "OSError"
+    assert public["degraded_legs"] == ["lexical"] and public["stale_embedding_chunks"] == 3
+    assert public["total_ms"] == 1.235
+    assert "secret-chunk-id" not in repr(public)
+    assert _only_plain_values(public)
+
+
+def _only_plain_values(value) -> bool:
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _only_plain_values(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_only_plain_values(v) for v in value)
+    return value is None or type(value) in (str, int, float, bool)
 
 
 # ------------------------------------------------------------------------ repository surface

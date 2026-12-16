@@ -86,8 +86,27 @@ class RetrievalDiagnostics:
 
     def to_public(self) -> dict[str, Any]:
         """Lists/dicts/str/int/float/bool ONLY (strict-msgpack checkpoint, trace jsonb, API).
-        Never includes `captured`."""
-        raise NotImplementedError("slice R")
+        Never includes `captured` or any chunk or query text."""
+        return {
+            "config_hash": self.config_hash,
+            "total_ms": round(self.total_ms, 3),
+            "stages": [
+                {
+                    "stage": trace.stage,
+                    "duration_ms": round(trace.duration_ms, 3),
+                    "n_in": trace.n_in,
+                    "n_out": trace.n_out,
+                    "skipped": trace.skipped,
+                    "error": trace.error,
+                    "dropped": {str(name): int(count) for name, count in trace.dropped.items()},
+                }
+                for trace in self.stages
+            ],
+            "stale_embedding_chunks": self.stale_embedding_chunks,
+            "stale_analyzer_chunks": self.stale_analyzer_chunks,
+            "degraded_legs": list(self.degraded_legs),
+            "permission_violations": self.permission_violations,
+        }
 
 
 @dataclass(frozen=True, slots=True)

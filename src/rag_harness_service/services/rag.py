@@ -65,12 +65,18 @@ from rag_harness_service.models.domain import (
     TurnStatus,
 )
 from rag_harness_service.repositories.base import EpisodicMemoryRepository, TraceRepository
+from rag_harness_service.retrieval.config import (
+    RETRIEVAL_FLAGS,
+    RetrievalConfig,
+    resolve_retrieval_config,
+)
 from rag_harness_service.schemas.rag import (
     CheckpointListResponse,
     CheckpointSummary,
     QueryRequest,
     QueryResponse,
     ResumeRequest,
+    RetrievalDiagnosticsOut,
     RewindRequest,
 )
 from rag_harness_service.services.contracts import (
@@ -143,6 +149,11 @@ class RagService:
 
     # ------------------------------------------------------------------ chokepoints
 
+    async def _retrieval_config(self) -> RetrievalConfig:
+        """Settings say what is on; the flags (one store read) can only turn a stage off."""
+        flags = await self._flags.values(RETRIEVAL_FLAGS)
+        return resolve_retrieval_config(self._deps.settings, flags)
+
     async def _context(self, identity: Identity, force_hitl_disabled: bool) -> HarnessContext:
         settings = self._deps.settings
         hitl = (
@@ -156,6 +167,7 @@ class RagService:
             hitl_min_confidence=settings.hitl_min_confidence,
             compaction_enabled=await self._flags.is_enabled(FlagName.HISTORY_COMPACTION),
             top_k=settings.retrieval_top_k,
+            retrieval=await self._retrieval_config(),
         )
 
     async def _run(
@@ -277,6 +289,10 @@ class RagService:
         doc_ids = unique_in_order([chunk["doc_id"] for chunk in retrieved])
         modes = list(values.get("execution_modes", []))
         confidence = values.get("confidence")
+        diagnostics: dict[str, Any] = (
+            values.get("retrieval_diagnostics") or {}
+        )  # absent on old state
+        retrieval = RetrievalDiagnosticsOut.model_validate(diagnostics) if diagnostics else None
 
         if interrupts:
             return QueryResponse(
@@ -288,6 +304,7 @@ class RagService:
                 confidence=confidence,
                 execution_modes=modes,
                 interrupt=dict(interrupts[0].value),
+                retrieval=retrieval,
             )
 
         status = TurnStatus(values.get("status", TurnStatus.RUNNING.value))
@@ -300,6 +317,7 @@ class RagService:
                 retrieved_doc_ids=doc_ids,
                 confidence=confidence,
                 execution_modes=modes,
+                retrieval=retrieval,
             )
         if status is not TurnStatus.ANSWERED or values.get("answer") is None:
             raise ServiceError("turn finished without an answer or an interrupt")
@@ -334,6 +352,8 @@ class RagService:
                     key=lambda classification: classification.rank,
                     default=None,
                 ),
+                retrieval_config_hash=diagnostics.get("config_hash"),
+                retrieval_diagnostics=diagnostics or None,
             )
         )
         await self._episodic.record(
@@ -358,6 +378,7 @@ class RagService:
             retrieved_doc_ids=doc_ids,
             confidence=confidence,
             execution_modes=modes,
+            retrieval=retrieval,
         )
 
     # ------------------------------------------------------------------ validation helpers
@@ -604,4 +625,5 @@ class RagService:
                 identity,
                 redacted,
                 top_k=top_k or self._deps.settings.retrieval_top_k,
+                config=await self._retrieval_config(),
             )

@@ -226,7 +226,7 @@ def test_the_scan_sees_a_second_path_in_any_module(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "filename", ["harness/retrieval.py", "harness/agents.py", "services/ingestion.py"]
+    "filename", ["retrieval/stages/query.py", "harness/agents.py", "services/ingestion.py"]
 )
 def test_the_three_call_sites_use_embedding_identity(filename):
     assert "embedding_identity(" in (SRC / filename).read_text(encoding="utf-8")

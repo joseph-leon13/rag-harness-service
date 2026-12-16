@@ -12,8 +12,10 @@ from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import InvalidRequestError
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Identity
+from rag_harness_service.domain_profile.schema import LoadedProfile
 from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.repositories.base import VectorRepository
+from rag_harness_service.retrieval.config import BASELINE_DENSE, RetrievalConfig
 
 COMPACT_NODE: Final = "compact_history"
 RETRIEVE_NODE: Final = "retrieve"
@@ -67,6 +69,7 @@ class HarnessContext:
     hitl_min_confidence: float
     compaction_enabled: bool
     top_k: int
+    retrieval: RetrievalConfig = BASELINE_DENSE
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,3 +93,4 @@ class HarnessDeps:
     models: ModelProvider
     breakers: BreakerRegistry
     skills: SkillLoader
+    profile: LoadedProfile | None = None

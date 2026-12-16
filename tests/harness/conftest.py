@@ -21,6 +21,7 @@ from rag_harness_service.core.flags import (
 )
 from rag_harness_service.core.resilience import BreakerRegistry
 from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.domain_profile.schema import LoadedProfile
 from rag_harness_service.harness.context import (
     SYNTHESIZE_NODE,
     HarnessContext,
@@ -139,6 +140,7 @@ def stack_factory() -> StackFactory:
         fast_fail_with: Exception | None = None,
         hitl: bool = False,
         saver: BaseCheckpointSaver | None = None,
+        profile: LoadedProfile | None = None,
         **setting_overrides: Any,
     ) -> Stack:
         # HITL is opt-in so unrelated tests never stop at a low-confidence review.
@@ -169,6 +171,7 @@ def stack_factory() -> StackFactory:
                 reset_timeout_s=settings.breaker_reset_seconds,
             ),
             skills=FileSkillLoader(),
+            profile=profile,
         )
         graph = build_graph(deps, saver)
         flag_store = InMemoryFlagStore()

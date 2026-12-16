@@ -53,6 +53,9 @@ class HarnessState(TypedDict):
     unknown_citations: list[str]
     citations_verified: bool
     execution_modes: list[str]
+    # RetrievalDiagnostics.to_public(); no text. NotRequired: a checkpoint written before this key
+    # existed lacks it, so every reader uses .get.
+    retrieval_diagnostics: NotRequired[dict[str, Any]]
 
 
 THREAD_SCOPED_FIELDS: Final = frozenset({"messages", "summary"})
@@ -76,6 +79,7 @@ PER_TURN_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "unknown_citations": [],
         "citations_verified": False,
         "execution_modes": [],
+        "retrieval_diagnostics": {},
     }
 )
 

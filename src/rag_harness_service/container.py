@@ -23,6 +23,7 @@ from rag_harness_service.core.config import (
     Settings,
     get_settings,
 )
+from rag_harness_service.core.exceptions import ConfigurationError
 from rag_harness_service.core.flags import FeatureFlags, default_flag_values
 from rag_harness_service.core.observability import configure_logging
 from rag_harness_service.core.resilience import BreakerRegistry
@@ -35,6 +36,8 @@ from rag_harness_service.core.telemetry import (
     deactivate,
 )
 from rag_harness_service.core.tracing_guard import enforce_tracing_off
+from rag_harness_service.domain_profile.loader import load_profile
+from rag_harness_service.domain_profile.schema import LoadedProfile
 from rag_harness_service.gateway.client import GatewayModelProvider
 from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.harness.context import HarnessDeps
@@ -90,6 +93,15 @@ class Container:
     telemetry: Telemetry
 
 
+def check_retrieval_profile(settings: Settings, profile: LoadedProfile) -> None:
+    """Refuse to start with a retrieval leg switched on that the profile cannot serve."""
+    if settings.retrieval_identifier_enabled and not profile.profile.identifiers:
+        raise ConfigurationError(
+            f"RETRIEVAL_IDENTIFIER_ENABLED needs a domain profile with identifier specs; "
+            f"{profile.source!r} has none"
+        )
+
+
 def build_container(
     settings: Settings,
     *,
@@ -115,6 +127,13 @@ def build_container(
         failure_threshold=settings.breaker_failure_threshold,
         reset_timeout_s=settings.breaker_reset_seconds,
     )
+    # Fails closed: an unreadable or inconsistent profile stops startup, never a query.
+    profile = load_profile(
+        settings.domain_profile,
+        chunk_size=settings.chunk_size,
+        chunk_overlap=settings.chunk_overlap,
+    )
+    check_retrieval_profile(settings, profile)
     repos = build_repositories(settings)
     vectors, jobs, traces = repos.vectors, repos.jobs, repos.traces
     eval_dataset, feedback = repos.eval_dataset, repos.feedback
@@ -125,6 +144,7 @@ def build_container(
         blobs=repos.blobs,
         models=models,
         breakers=breakers,
+        profile=profile,
     )
     return Container(
         settings=settings,
@@ -145,6 +165,7 @@ def build_container(
             models=models,
             breakers=breakers,
             skills=FileSkillLoader(),
+            profile=profile,
         ),
         ingestion=ingestion,
         feedback_service=FeedbackService(traces, feedback),
