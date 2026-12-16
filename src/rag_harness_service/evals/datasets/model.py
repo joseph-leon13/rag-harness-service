@@ -67,7 +67,9 @@ class Asker:
 @dataclass(frozen=True, slots=True)
 class ExpectedAnswer:
     kind: Literal["value", "refusal"]
-    values: tuple[str, ...] = ()
+    values: tuple[
+        str, ...
+    ] = ()  # kind=value: accepted values; kind=refusal: values that must NOT appear
     check_family: str = "exact_value"
     distractors: tuple[str, ...] = ()  # e.g. the confusable entity's value
 

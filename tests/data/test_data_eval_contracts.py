@@ -287,6 +287,17 @@ def test_the_factory_chooses_postgres_only_on_the_postgres_setting():
         "rag_harness_service.evals.datasets.model",
         "rag_harness_service.retrieval.contracts",
         "rag_harness_service.domain_profile.schema",
+        "rag_harness_service.evals.metrics.ranking",
+        "rag_harness_service.evals.metrics.stats",
+        "rag_harness_service.evals.metrics.checks",
+        "rag_harness_service.evals.runs.storage",
+        "rag_harness_service.evals.runs.compare",
+        "rag_harness_service.evals.datasets.registry",
+        "rag_harness_service.evals.datasets.beir",
+        "rag_harness_service.evals.datasets.cache",
+        "rag_harness_service.evals.datasets.synthetic_loader",
+        "rag_harness_service.evals.synthetic.generator",
+        "rag_harness_service.evals.synthetic.llm_render",
     ],
 )
 def test_the_eval_side_modules_never_import_fastapi_or_the_api_container(module):

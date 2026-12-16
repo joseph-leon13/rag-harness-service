@@ -69,6 +69,8 @@ PACKAGE = "rag_harness_service"
 CLIENT = "gateway/client.py"
 PREFLIGHT = "gateway/preflight.py"
 BOOTSTRAP = "gateway/bootstrap.py"
+# The eval dataset downloader is the one non-Gateway network client (public BEIR archives).
+EVAL_DATASETS = "evals/datasets/cache.py"
 TRACING_GUARD = "core/tracing_guard.py"
 CONFIG = "core/config.py"
 # OpenTelemetry: providers, exporters and metrics live in TELEMETRY; spans (the only place a span
@@ -100,7 +102,7 @@ G1_IMPORTS: dict[str, frozenset[str]] = {
 }
 # G2: anything that can open a connection or a process -> files allowed to import or call it.
 G2_IMPORTS: dict[str, frozenset[str]] = {
-    "httpx": frozenset({CLIENT, PREFLIGHT, BOOTSTRAP}),
+    "httpx": frozenset({CLIENT, PREFLIGHT, BOOTSTRAP, EVAL_DATASETS}),
     "httpx2": NONE,
     "requests": NONE,
     "urllib3": NONE,
@@ -256,6 +258,7 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "fastapi.responses": ANYWHERE,
     "fastapi.security": ANYWHERE,
     "functools": ANYWHERE,
+    "gzip": frozenset({"evals/runs/storage.py"}),
     "hashlib": ANYWHERE,
     "httpx": G2_IMPORTS["httpx"],
     "importlib.resources": frozenset({"migrations/versioning.py"}),
@@ -327,10 +330,13 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "time": ANYWHERE,
     "types": ANYWHERE,
     "typing": ANYWHERE,
+    "unicodedata": ANYWHERE,
     "urllib.parse": ANYWHERE,
     "uuid": ANYWHERE,
     "weakref": ANYWHERE,
     "yaml": ANYWHERE,
+    "zipfile": frozenset({EVAL_DATASETS}),
+    "zlib": frozenset({EVAL_DATASETS}),
 }
 
 # G4

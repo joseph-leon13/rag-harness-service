@@ -1,0 +1,8 @@
+{"action": "delete", "classification": null, "doc_id": "alpha-sku-265", "seq": 1, "tenant_key": "alpha"}
+{"action": "reclassify", "classification": "restricted", "doc_id": "beta-e1531", "seq": 2, "tenant_key": "beta"}
+{"action": "delete", "classification": null, "doc_id": "beta-e1981", "seq": 3, "tenant_key": "beta"}
+{"action": "reclassify", "classification": "restricted", "doc_id": "alpha-e1109", "seq": 4, "tenant_key": "alpha"}
+{"action": "reclassify", "classification": "restricted", "doc_id": "alpha-sku-382", "seq": 5, "tenant_key": "alpha"}
+{"action": "delete", "classification": null, "doc_id": "beta-sku-702", "seq": 6, "tenant_key": "beta"}
+{"action": "delete", "classification": null, "doc_id": "alpha-v-135", "seq": 7, "tenant_key": "alpha"}
+{"action": "reclassify", "classification": "confidential", "doc_id": "beta-v-536", "seq": 8, "tenant_key": "beta"}

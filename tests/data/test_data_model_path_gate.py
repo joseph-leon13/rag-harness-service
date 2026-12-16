@@ -37,6 +37,7 @@ from tests.modelpathgate import (
 
 REAL_REFS = collect_import_refs(SRC_ROOT)
 BOOTSTRAP, PREFLIGHT = "gateway/bootstrap.py", "gateway/preflight.py"
+EVAL_DATASETS = "evals/datasets/cache.py"  # the one non-Gateway network client
 TRACING, CONFIG = "core/tracing_guard.py", "core/config.py"
 OTHER = "services/rag.py"  # a module with no allowance of any kind
 
@@ -118,7 +119,7 @@ G1_PIN = {
     "transformers": [],
 }
 G2_PIN = {
-    "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT],
+    "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT, EVAL_DATASETS],
     "httpx2": [],
     "requests": [],
     "urllib3": [],
@@ -222,7 +223,8 @@ DEPENDENCIES_PIN = {
     "transformers",
 }
 RESTRICTED_ROWS_PIN = {
-    "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT],
+    "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT, EVAL_DATASETS],
+    "gzip": ["evals/runs/storage.py"],
     "importlib.resources": ["migrations/versioning.py"],
     "langchain_openai": [CLIENT],
     "langsmith": [TRACING],
@@ -242,6 +244,8 @@ RESTRICTED_ROWS_PIN = {
     "opentelemetry.trace": ["core/observability.py", "core/telemetry.py"],
     "os": [BOOTSTRAP, CONFIG, TRACING],
     "sys": [BOOTSTRAP, "migrations/cli.py"],
+    "zipfile": [EVAL_DATASETS],
+    "zlib": [EVAL_DATASETS],
 }
 
 

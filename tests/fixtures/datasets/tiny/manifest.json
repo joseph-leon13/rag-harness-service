@@ -1,0 +1,70 @@
+{
+  "config": {
+    "attributes_per_entity": 2,
+    "deleted_per_tenant": 2,
+    "entities_per_tenant": 10,
+    "hidden_per_tenant": 2,
+    "per_tag_per_split": 1,
+    "reclassified_per_tenant": 2,
+    "seed": 7,
+    "tenants": [
+      "alpha",
+      "beta"
+    ],
+    "twin_pairs_per_tenant": 1
+  },
+  "counts": {
+    "documents": 20,
+    "facts": 40,
+    "lifecycle": 8,
+    "per_tag": {
+      "absent": {
+        "test": 1,
+        "tune": 1
+      },
+      "confusable": {
+        "test": 1,
+        "tune": 1
+      },
+      "cross_tenant": {
+        "test": 1,
+        "tune": 1
+      },
+      "deleted": {
+        "test": 1,
+        "tune": 1
+      },
+      "hidden_classification": {
+        "test": 1,
+        "tune": 1
+      },
+      "lookup_id": {
+        "test": 1,
+        "tune": 1
+      },
+      "paraphrase": {
+        "test": 1,
+        "tune": 1
+      },
+      "reclassified": {
+        "test": 1,
+        "tune": 1
+      },
+      "table_lookup": {
+        "test": 1,
+        "tune": 1
+      }
+    },
+    "questions": 18
+  },
+  "files": {
+    "documents.jsonl": "e02f60a1872597e40071223345930e72c994756589f0be9606b02d8cdb99d48c",
+    "facts.jsonl": "4e73d1c752db275ad61e5acefa26cb08f7cb8ec0f2d20707d2c8888ba8797059",
+    "lifecycle.jsonl": "f734b4d4d51ab6a63f1cf01b44c7a85e3e5de4926e6d2801db191abe2379556c",
+    "questions.jsonl": "c9f0417b855324ca1b05950aca93c16fd4853fb76172030e73d8592fc9de57c1"
+  },
+  "generator": "rag-harness-synthetic",
+  "llm": null,
+  "seed": 7,
+  "version": 1
+}

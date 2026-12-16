@@ -2,7 +2,9 @@
 
 import pytest
 
-from rag_harness_service.services.eval_metrics import retrieval_precision_recall
+from rag_harness_service.evals.metrics.ranking import (
+    precision_recall_doc_level as retrieval_precision_recall,
+)
 
 
 @pytest.mark.parametrize(
