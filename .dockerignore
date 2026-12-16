@@ -14,6 +14,7 @@ secrets/
 .ruff_cache/
 .cache/
 benchmarks/
+evals/
 **/__pycache__
 **/*.pyc
 tests/

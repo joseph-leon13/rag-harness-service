@@ -1,0 +1,26 @@
+[project]
+name = "rag-harness-quality"
+version = "0.1.0"
+description = "Model-judged answer-quality scoring over rag-harness-service run artifacts (DeepEval, RAGAS). Never imports the service."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "deepeval==4.3.7",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ragas==0.4.4",
+]
+
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rag_quality"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# DeepEval's own pytest plugin would import deepeval before conftest applies the local-only
+# environment (it freezes some paths at import). The gate does not need it: it is switched off.
+addopts = "-p no:cacheprovider -p no:deepeval"

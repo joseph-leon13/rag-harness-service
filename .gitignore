@@ -23,6 +23,9 @@ wheels/
 
 # Eval dataset cache, embedding cache and run directories
 .cache/
+# DeepEval's working folders (redirected into a build directory, but never committed)
+.deepeval/
+.deepeval_temp/
 
 # Local dev secrets and compose configuration
 secrets/

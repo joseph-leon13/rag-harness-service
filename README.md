@@ -609,6 +609,21 @@ client-supplied `api_base` and similar). The observed statuses are committed in
 needs a real model is the manual checklist in
 [ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md).
 
+## Answer-quality scoring
+
+Model-judged scores (DeepEval and RAGAS) live in a separate project, `evals/quality/`, with its own
+`pyproject.toml` and lock. Neither library touches the service's dependencies, and the project
+never imports the service: it scores run artifacts. Both libraries send usage events and fall back
+to hosted models by default. There:
+
+- the telemetry is switched off;
+- every judge must be an explicit Gateway alias;
+- the tests run under a tripwire that refuses Python-level connections to anything but loopback,
+  and prove it catches both libraries when their switches are on.
+
+The tripwire does not replace operating-system egress limits for a real scoring run. See
+[evals/quality/README.md](evals/quality/README.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
