@@ -8,10 +8,6 @@ Where the two backends could differ, and the test that pins each:
  * a search hit must NOT carry terms/identifiers (SQL never selects postings with a hit); the
    reference strips them explicitly (test_search_hits_never_carry_postings_but_keep_the_stamp...).
  * every ValueError must be raised BEFORE any write; both backends validate before locking.
-
-Postings (terms and identifiers) are written by the lexical slice: until it lands, the Postgres
-repository refuses to store them, so the tests that need postings run on the reference only
-(`postings_supported`), and the lexical slice lifts that guard.
 """
 
 import dataclasses
@@ -20,17 +16,18 @@ from collections.abc import Sequence
 import pytest
 
 from rag_harness_service.core.security.identity import Classification
-from rag_harness_service.models.domain import ChunkRecord, IdentifierOccurrence, ParentBlock
+from rag_harness_service.models.domain import (
+    ChunkRecord,
+    IdentifierOccurrence,
+    LexicalTerm,
+    ParentBlock,
+)
+from rag_harness_service.repositories.base import Bm25Params
 
 ALL = frozenset(Classification)
 LOW = frozenset({Classification.PUBLIC, Classification.INTERNAL})
 MODEL = "m1"
 AV = "a1-testtesttesttest"
-
-
-def postings_supported(repos) -> bool:
-    """False while the Postgres backend cannot yet store terms or identifiers (lexical slice)."""
-    return repos.backend == "memory"
 
 
 def chunk(
@@ -265,9 +262,7 @@ async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(re
                 "doc",
                 0,
                 parent_id="p1",
-                identifiers=(
-                    (IdentifierOccurrence("sku", "A1", 2),) if postings_supported(repos) else ()
-                ),
+                identifiers=(IdentifierOccurrence("sku", "A1", 2),),
             )
         ],
         parents=[ParentBlock("p1", "parent text")],
@@ -284,16 +279,23 @@ async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(re
 
 async def test_the_stored_terms_survive_a_search(repos):
     """Stripping hits must not strip the STORED record (the lexical legs read it later)."""
-    if repos.backend != "memory":
-        pytest.skip("reads the in-memory store directly; SQL postings are the lexical slice's")
     repo = repos.vectors
     await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0, terms={"alpha": 2, "beta": 1})])
 
     await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
     await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
 
-    stored = repos.vectors._store["t1"]["doc"].chunks[0]
-    assert stored.terms == {"alpha": 2, "beta": 1}
+    (hit,) = await repo.search_lexical(
+        "t1",
+        [LexicalTerm("alpha", ("alpha",))],
+        analyzer_version=AV,
+        embedding_model=MODEL,
+        query_embedding=(1.0, 0.0),
+        allowed_classifications=ALL,
+        top_k=5,
+        params=Bm25Params(k1=1.2, b=0.75),
+    )
+    assert hit.chunk.chunk_id == "doc#00000" and hit.score > 0
 
 
 # ---------------------------------------------------------------------------- parent blocks

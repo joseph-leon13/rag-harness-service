@@ -151,6 +151,7 @@ class InMemoryVectorRepository(VectorRepository):
 
     def __init__(self) -> None:
         self._store: dict[str, dict[str, _DocEntry]] = {}
+        self._lexical = memory_lexical.LexicalIndex()
         self._lock = asyncio.Lock()
 
     async def upsert_document(
@@ -192,7 +193,7 @@ class InMemoryVectorRepository(VectorRepository):
             self._store.setdefault(tenant_id, {})[doc_id] = _DocEntry(
                 info, tuple(chunks), tuple(parents)
             )
-            memory_lexical.index_document(tenant_id, doc_id, chunks)
+            self._lexical.index_document(tenant_id, doc_id, chunks)
         return len(chunks)
 
     async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
@@ -210,7 +211,7 @@ class InMemoryVectorRepository(VectorRepository):
             if guard is not None:
                 guard(entry.info)
             del self._store[tenant_id][doc_id]
-            memory_lexical.remove_document(tenant_id, doc_id)
+            self._lexical.remove_document(tenant_id, doc_id)
             return len(entry.chunks)
 
     async def reclassify_document(
@@ -291,7 +292,8 @@ class InMemoryVectorRepository(VectorRepository):
         params: Bm25Params,
     ) -> list[SearchHit]:
         async with self._lock:
-            return memory_lexical.search_lexical(
+            return self._lexical.search_lexical(
+                tenant_id,
                 self._store.get(tenant_id, {}),
                 terms,
                 analyzer_version=analyzer_version,
@@ -314,7 +316,8 @@ class InMemoryVectorRepository(VectorRepository):
         top_k: int,
     ) -> list[SearchHit]:
         async with self._lock:
-            return memory_lexical.search_identifiers(
+            return self._lexical.search_identifiers(
+                tenant_id,
                 self._store.get(tenant_id, {}),
                 values,
                 analyzer_version=analyzer_version,

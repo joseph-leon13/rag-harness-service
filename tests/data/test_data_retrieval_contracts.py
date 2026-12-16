@@ -427,45 +427,15 @@ async def test_the_nul_guard_covers_terms_identifiers_and_the_new_arguments():
     assert await repo.count("t") == 0
 
 
-async def test_the_lexical_searches_are_stubs_for_slice_l_in_memory():
-    repo = InMemoryVectorRepository()
-
-    with pytest.raises(NotImplementedError, match="slice L"):
-        await repo.search_identifiers(
-            "t",
-            ["A1"],
-            analyzer_version="a1-x",
-            embedding_model="m",
-            query_embedding=(1.0,),
-            allowed_classifications=ALL,
-            top_k=1,
-        )
-
-
-async def test_postgres_postings_writer_refuses_loudly_until_the_lexical_slice():
-    # a loud stub, never a silent drop: a chunk with terms or identifiers is refused, a chunk with
-    # neither writes nothing and needs no statement. No database is touched.
+async def test_postgres_postings_writer_issues_no_statement_for_posting_free_chunks():
+    # a chunk with neither terms nor identifiers writes nothing and needs no statement
     class NoCursor:
         async def execute(self, *args, **kwargs):  # pragma: no cover - must never be called
             raise AssertionError("no statement expected")
 
-    with pytest.raises(NotImplementedError, match="slice L"):
-        await postgres_lexical.insert_index_rows(
-            NoCursor(), "t", "d", [_chunk(analyzer_version="a1-x", terms={"a": 1}, term_count=1)]
-        )
-    with pytest.raises(NotImplementedError, match="slice L"):
-        await postgres_lexical.insert_index_rows(
-            NoCursor(),
-            "t",
-            "d",
-            [
-                _chunk(
-                    analyzer_version="a1-x",
-                    term_count=0,
-                    identifiers=(IdentifierOccurrence("sku", "A1", 1),),
-                )
-            ],
-        )
+        async def executemany(self, *args, **kwargs):  # pragma: no cover
+            raise AssertionError("no statement expected")
+
     await postgres_lexical.insert_index_rows(
         NoCursor(), "t", "d", [_chunk(analyzer_version="a1-x", term_count=0), _chunk()]
     )
@@ -478,16 +448,4 @@ async def test_postgres_postings_writer_refuses_loudly_until_the_lexical_slice()
             [_chunk(analyzer_version="a1-x", terms={"a": 1}, term_count=5)],
             owner_user_id="u",
             source_name="s",
-        )
-
-    with pytest.raises(NotImplementedError, match="slice L"):
-        await postgres_lexical.search_identifiers(
-            NoCursor(),
-            "t",
-            ["A1"],
-            analyzer_version="a1-x",
-            embedding_model="m",
-            query_embedding=(1.0,),
-            allowed_classifications=ALL,
-            top_k=1,
         )
