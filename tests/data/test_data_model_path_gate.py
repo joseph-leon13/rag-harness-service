@@ -224,6 +224,7 @@ DEPENDENCIES_PIN = {
 }
 RESTRICTED_ROWS_PIN = {
     "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT, EVAL_DATASETS],
+    "csv": ["pipelines/ingestion/table_chunker.py"],
     "gzip": ["evals/runs/storage.py"],
     "importlib.resources": ["domain_profile/loader.py", "migrations/versioning.py"],
     "langchain_openai": [CLIENT],

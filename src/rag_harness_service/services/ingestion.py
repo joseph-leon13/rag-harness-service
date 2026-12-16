@@ -22,6 +22,7 @@ from rag_harness_service.core.resilience import BreakerRegistry, CircuitBreaker
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.telemetry import count_ingest_job, count_ingest_retry
 from rag_harness_service.core.text import NUL, strip_nul
+from rag_harness_service.domain_profile.schema import LoadedProfile
 from rag_harness_service.gateway.embeddings import embedding_identity
 from rag_harness_service.gateway.errors import KINDS, describe_upstream_error
 from rag_harness_service.gateway.types import ModelProvider
@@ -118,6 +119,7 @@ class IngestionService:
         blobs: BlobStore,
         models: ModelProvider,
         breakers: BreakerRegistry,
+        profile: LoadedProfile | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
@@ -126,6 +128,7 @@ class IngestionService:
         self._blobs = blobs
         self._models = models
         self._breakers = breakers
+        self._profile = profile
         self._sleep = sleep if sleep is not None else asyncio.sleep
         self._tasks: set[asyncio.Task[None]] = set()
         self._jobs_by_task: dict[asyncio.Task[None], IngestJob] = {}
@@ -528,6 +531,8 @@ class IngestionService:
             owner_user_id=identity.user_id,
             metadata=parsed.metadata,
             embedding_model=embedding_model,
+            media_type=parsed.media_type,
+            profile=self._profile,
             breaker=self._embed_breaker(),
             guard=lambda existing: self._check_replace_allowed(
                 identity, existing, job.classification

@@ -261,6 +261,7 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "fastapi.exceptions": ANYWHERE,
     "fastapi.responses": ANYWHERE,
     "fastapi.security": ANYWHERE,
+    "csv": frozenset({"pipelines/ingestion/table_chunker.py"}),
     "functools": ANYWHERE,
     "gzip": frozenset({"evals/runs/storage.py"}),
     "hashlib": ANYWHERE,
