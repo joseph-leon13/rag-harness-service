@@ -125,6 +125,359 @@
       }
     },
     "relations": {
+      "chunk_identifiers": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunk_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "kind",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "value",
+            "not_null": true,
+            "position": 5,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "count",
+            "not_null": true,
+            "position": 6,
+            "type": "integer"
+          }
+        ],
+        "constraints": {
+          "chunk_identifiers_chunk_fkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, doc_id, chunk_id) REFERENCES rag.chunks(tenant_id, doc_id, chunk_id) ON DELETE CASCADE",
+            "type": "f",
+            "validated": true
+          },
+          "chunk_identifiers_count_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (count >= 1)",
+            "type": "c",
+            "validated": true
+          },
+          "chunk_identifiers_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, doc_id, chunk_id, kind, value)",
+            "type": "p",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "chunk_identifiers_pkey": {
+            "definition": "CREATE UNIQUE INDEX chunk_identifiers_pkey ON rag.chunk_identifiers USING btree (tenant_id, doc_id, chunk_id, kind, value)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "chunk_identifiers_value_idx": {
+            "definition": "CREATE INDEX chunk_identifiers_value_idx ON rag.chunk_identifiers USING btree (tenant_id, value)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "chunk_parents": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "parent_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "text",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          }
+        ],
+        "constraints": {
+          "chunk_parents_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, doc_id, parent_id)",
+            "type": "p",
+            "validated": true
+          },
+          "chunk_parents_tenant_id_doc_id_fkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, doc_id) REFERENCES rag.documents(tenant_id, doc_id) ON DELETE CASCADE",
+            "type": "f",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "chunk_parents_pkey": {
+            "definition": "CREATE UNIQUE INDEX chunk_parents_pkey ON rag.chunk_parents USING btree (tenant_id, doc_id, parent_id)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
+      "chunk_terms": {
+        "acl": [
+          "rag_owner:DELETE",
+          "rag_owner:INSERT",
+          "rag_owner:MAINTAIN",
+          "rag_owner:REFERENCES",
+          "rag_owner:SELECT",
+          "rag_owner:TRIGGER",
+          "rag_owner:TRUNCATE",
+          "rag_owner:UPDATE",
+          "rag_runtime:DELETE",
+          "rag_runtime:INSERT",
+          "rag_runtime:SELECT"
+        ],
+        "column_acl": {},
+        "columns": [
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "not_null": true,
+            "position": 1,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "doc_id",
+            "not_null": true,
+            "position": 2,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunk_id",
+            "not_null": true,
+            "position": 3,
+            "type": "text"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "term",
+            "not_null": true,
+            "position": 4,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tf",
+            "not_null": true,
+            "position": 5,
+            "type": "integer"
+          }
+        ],
+        "constraints": {
+          "chunk_terms_chunk_fkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, doc_id, chunk_id) REFERENCES rag.chunks(tenant_id, doc_id, chunk_id) ON DELETE CASCADE",
+            "type": "f",
+            "validated": true
+          },
+          "chunk_terms_pkey": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "PRIMARY KEY (tenant_id, doc_id, chunk_id, term)",
+            "type": "p",
+            "validated": true
+          },
+          "chunk_terms_tf_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (tf >= 1)",
+            "type": "c",
+            "validated": true
+          }
+        },
+        "force_rls": false,
+        "indexes": {
+          "chunk_terms_pkey": {
+            "definition": "CREATE UNIQUE INDEX chunk_terms_pkey ON rag.chunk_terms USING btree (tenant_id, doc_id, chunk_id, term)",
+            "primary": true,
+            "unique": true,
+            "valid": true
+          },
+          "chunk_terms_term_idx": {
+            "definition": "CREATE INDEX chunk_terms_term_idx ON rag.chunk_terms USING btree (tenant_id, term)",
+            "primary": false,
+            "unique": false,
+            "valid": true
+          }
+        },
+        "kind": "r",
+        "options": [],
+        "owner": "rag_owner",
+        "persistence": "p",
+        "policies": {
+          "tenant_isolation": {
+            "check_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))",
+            "command": "*",
+            "permissive": true,
+            "roles": [
+              "PUBLIC"
+            ],
+            "using_expr": "(tenant_id = current_setting('app.tenant_id'::text, true))"
+          }
+        },
+        "rls": true
+      },
       "chunks": {
         "acl": [
           "rag_owner:DELETE",
@@ -221,6 +574,36 @@
             "not_null": true,
             "position": 8,
             "type": "jsonb"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "analyzer_version",
+            "not_null": false,
+            "position": 9,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "term_count",
+            "not_null": false,
+            "position": 10,
+            "type": "integer"
+          },
+          {
+            "collation": "C",
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "parent_id",
+            "not_null": false,
+            "position": 11,
+            "type": "text"
           }
         ],
         "constraints": {
@@ -229,6 +612,20 @@
             "deferred": false,
             "definition": "CHECK (public.vector_dims(embedding) = embedding_dim)",
             "type": "c",
+            "validated": true
+          },
+          "chunks_lexical_stamp": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK ((analyzer_version IS NULL) = (term_count IS NULL))",
+            "type": "c",
+            "validated": true
+          },
+          "chunks_parent_fk": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "FOREIGN KEY (tenant_id, doc_id, parent_id) REFERENCES rag.chunk_parents(tenant_id, doc_id, parent_id) ON DELETE CASCADE",
+            "type": "f",
             "validated": true
           },
           "chunks_pkey": {
@@ -243,6 +640,13 @@
             "deferred": false,
             "definition": "FOREIGN KEY (tenant_id, doc_id) REFERENCES rag.documents(tenant_id, doc_id) ON DELETE CASCADE",
             "type": "f",
+            "validated": true
+          },
+          "chunks_term_count_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (term_count >= 0)",
+            "type": "c",
             "validated": true
           }
         },
@@ -394,6 +798,26 @@
             "not_null": true,
             "position": 10,
             "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "analyzer_version",
+            "not_null": false,
+            "position": 11,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "chunker_version",
+            "not_null": false,
+            "position": 12,
+            "type": "text"
           }
         ],
         "constraints": {
@@ -1662,6 +2086,26 @@
             "not_null": true,
             "position": 20,
             "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "retrieval_config_hash",
+            "not_null": false,
+            "position": 21,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "retrieval_diagnostics",
+            "not_null": false,
+            "position": 22,
+            "type": "jsonb"
           }
         ],
         "constraints": {

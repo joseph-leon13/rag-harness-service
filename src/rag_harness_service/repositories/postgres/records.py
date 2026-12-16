@@ -7,6 +7,7 @@ semantics; the contract tests run both."""
 from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import UniqueViolation
+from psycopg.types.json import Jsonb
 
 from rag_harness_service.core.exceptions import CandidateNotPendingError, FeedbackNotFoundError
 from rag_harness_service.core.security.identity import Classification
@@ -33,7 +34,7 @@ _TRACE_COLUMNS = (
     "trace_id, tenant_id, user_id, thread_id, question, effective_question, retrieved_doc_ids, "
     "retrieved_chunk_ids, answer, model_alias, model_id, prompt_version, skill_name, "
     "skill_version, execution_modes, citations_verified, unknown_citations, origin, "
-    "max_classification, created_at"
+    "max_classification, created_at, retrieval_config_hash, retrieval_diagnostics"
 )
 _FEEDBACK_COLUMNS = (
     "feedback_id, tenant_id, user_id, trace_id, rating, comment, corrected_answer, "
@@ -68,6 +69,8 @@ def _trace_from_row(row: dict[str, Any]) -> TraceRecord:
         max_classification=None
         if max_classification is None
         else Classification(max_classification),
+        retrieval_config_hash=row["retrieval_config_hash"],
+        retrieval_diagnostics=row["retrieval_diagnostics"],
     )
 
 
@@ -127,7 +130,7 @@ class PostgresTraceRepository(TraceRepository):
         async with self._db.tenant_tx(record.tenant_id) as cur:
             await cur.execute(
                 f"INSERT INTO rag.traces ({_TRACE_COLUMNS}) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                f"({', '.join(['%s'] * len(_TRACE_COLUMNS.split(', ')))}) "
                 "ON CONFLICT (tenant_id, trace_id) DO NOTHING",
                 (
                     record.trace_id,
@@ -150,6 +153,10 @@ class PostgresTraceRepository(TraceRepository):
                     record.origin,
                     None if record.max_classification is None else record.max_classification.value,
                     record.created_at,
+                    record.retrieval_config_hash,
+                    None
+                    if record.retrieval_diagnostics is None
+                    else Jsonb(dict(record.retrieval_diagnostics)),
                 ),
             )
 

@@ -29,6 +29,7 @@ from rag_harness_service.repositories.base import (
     VectorRepository,
 )
 from rag_harness_service.repositories.memory import MAX_EMBEDDING_DIM, _validate_chunks
+from rag_harness_service.repositories.postgres import lexical
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -37,33 +38,40 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
 
 _SELECT_DOCUMENT = """
 SELECT tenant_id, doc_id, owner_user_id, classification, source_name, embedding_model,
-       embedding_dim, chunk_count, created_at, updated_at
+       embedding_dim, chunk_count, created_at, updated_at, analyzer_version, chunker_version
 FROM rag.documents WHERE tenant_id = %s AND doc_id = %s
 """
 
 _UPSERT_DOCUMENT = """
 INSERT INTO rag.documents (tenant_id, doc_id, owner_user_id, classification, source_name,
-                           embedding_model, embedding_dim, chunk_count, created_at, updated_at)
+                           embedding_model, embedding_dim, chunk_count, created_at, updated_at,
+                           analyzer_version, chunker_version)
 VALUES (%(tenant_id)s, %(doc_id)s, %(owner)s, %(classification)s, %(source_name)s, %(model)s,
-        %(dim)s, %(chunk_count)s, %(now)s, %(now)s)
+        %(dim)s, %(chunk_count)s, %(now)s, %(now)s, %(analyzer_version)s, %(chunker_version)s)
 ON CONFLICT (tenant_id, doc_id) DO UPDATE SET
     classification = EXCLUDED.classification,
     source_name = EXCLUDED.source_name,
     embedding_model = EXCLUDED.embedding_model,
     embedding_dim = EXCLUDED.embedding_dim,
     chunk_count = EXCLUDED.chunk_count,
-    updated_at = EXCLUDED.updated_at
+    updated_at = EXCLUDED.updated_at,
+    analyzer_version = EXCLUDED.analyzer_version,
+    chunker_version = EXCLUDED.chunker_version
 """
 
 _INSERT_CHUNK = """
 INSERT INTO rag.chunks (tenant_id, doc_id, chunk_id, text, embedding, embedding_model,
-                        embedding_dim, metadata)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        embedding_dim, metadata, analyzer_version, term_count, parent_id)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+_INSERT_PARENT = """
+INSERT INTO rag.chunk_parents (tenant_id, doc_id, parent_id, text) VALUES (%s, %s, %s, %s)
 """
 
 _SEARCH_SQL = """
 SELECT c.doc_id, c.chunk_id, c.text, c.embedding, c.embedding_model, c.metadata,
-       d.classification, {score} AS score
+       c.analyzer_version, c.term_count, c.parent_id, d.classification, {score} AS score
 FROM rag.chunks c
 JOIN rag.documents d ON d.tenant_id = c.tenant_id AND d.doc_id = c.doc_id
 WHERE c.tenant_id = %(tenant)s AND c.embedding_model = %(model)s AND c.embedding_dim = %(dim)s
@@ -99,6 +107,8 @@ def _document_info(row: dict[str, Any]) -> DocumentInfo:
         chunk_count=row["chunk_count"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        analyzer_version=row["analyzer_version"],
+        chunker_version=row["chunker_version"],
     )
 
 
@@ -136,19 +146,6 @@ class PostgresVectorRepository(VectorRepository):
         chunker_version: str | None = None,
     ) -> int:
         _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
-        if (
-            parents
-            or chunker_version is not None
-            or any(
-                chunk.analyzer_version is not None
-                or chunk.terms
-                or chunk.identifiers
-                or chunk.parent_id is not None
-                for chunk in chunks
-            )
-        ):
-            # LOUD stub until Phase 0b adds migration 0003 and its columns: never a silent drop.
-            raise NotImplementedError("phase 0b: lexical data is not stored yet")
         first = chunks[0]
         dim = len(first.embedding)
         rows = [
@@ -161,9 +158,13 @@ class PostgresVectorRepository(VectorRepository):
                 chunk.embedding_model,
                 dim,
                 Jsonb(dict(chunk.metadata)),
+                chunk.analyzer_version,
+                chunk.term_count,
+                chunk.parent_id,
             )
             for chunk in chunks
         ]
+        parent_rows = [(tenant_id, doc_id, p.parent_id, p.text) for p in parents]
         async with self._db.tenant_tx(tenant_id) as cur:
             existing = await self._locked_document(cur, tenant_id, doc_id)
             if guard is not None:
@@ -180,12 +181,24 @@ class PostgresVectorRepository(VectorRepository):
                     "dim": dim,
                     "chunk_count": len(chunks),
                     "now": datetime.now(UTC),  # created_at is likewise only set on insert
+                    "analyzer_version": first.analyzer_version,
+                    "chunker_version": chunker_version,
                 },
             )
+            # Order matters: chunks first (cascades to their postings), then the parents they
+            # referenced (the parent foreign key cascades to chunks, which are already gone),
+            # then parents before the chunks that name them.
             await cur.execute(
                 "DELETE FROM rag.chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id)
             )
+            await cur.execute(
+                "DELETE FROM rag.chunk_parents WHERE tenant_id = %s AND doc_id = %s",
+                (tenant_id, doc_id),
+            )
+            if parent_rows:
+                await cur.executemany(_INSERT_PARENT, parent_rows)
             await cur.executemany(_INSERT_CHUNK, rows)
+            await lexical.insert_index_rows(cur, tenant_id, doc_id, chunks)
         return len(chunks)
 
     async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
@@ -227,7 +240,8 @@ class PostgresVectorRepository(VectorRepository):
                 "UPDATE rag.documents SET classification = %s, updated_at = %s "
                 "WHERE tenant_id = %s AND doc_id = %s "
                 "RETURNING tenant_id, doc_id, owner_user_id, classification, source_name, "
-                "embedding_model, embedding_dim, chunk_count, created_at, updated_at",
+                "embedding_model, embedding_dim, chunk_count, created_at, updated_at, "
+                "analyzer_version, chunker_version",
                 (Classification(classification).value, datetime.now(UTC), tenant_id, doc_id),
             )
             row = await cur.fetchone()
@@ -273,8 +287,12 @@ class PostgresVectorRepository(VectorRepository):
                     classification=Classification(row["classification"]),
                     metadata=row["metadata"],
                     embedding_model=row["embedding_model"],
+                    analyzer_version=row["analyzer_version"],
+                    term_count=row["term_count"],
+                    parent_id=row["parent_id"],
                 ),
                 score=float(row["score"]),
+                dense_score=float(row["score"]),
             )
             for row in rows
         ]
@@ -312,7 +330,18 @@ class PostgresVectorRepository(VectorRepository):
         top_k: int,
         params: Bm25Params,
     ) -> list[SearchHit]:
-        raise NotImplementedError("phase 0b / slice L")
+        async with self._db.tenant_tx(tenant_id) as cur:
+            return await lexical.search_lexical(
+                cur,
+                tenant_id,
+                terms,
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                query_embedding=query_embedding,
+                allowed_classifications=allowed_classifications,
+                top_k=top_k,
+                params=params,
+            )
 
     async def search_identifiers(
         self,
@@ -325,7 +354,17 @@ class PostgresVectorRepository(VectorRepository):
         allowed_classifications: frozenset[Classification],
         top_k: int,
     ) -> list[SearchHit]:
-        raise NotImplementedError("phase 0b / slice L")
+        async with self._db.tenant_tx(tenant_id) as cur:
+            return await lexical.search_identifiers(
+                cur,
+                tenant_id,
+                values,
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                query_embedding=query_embedding,
+                allowed_classifications=allowed_classifications,
+                top_k=top_k,
+            )
 
     async def get_parent_blocks(
         self,
@@ -334,7 +373,10 @@ class PostgresVectorRepository(VectorRepository):
         *,
         allowed_classifications: frozenset[Classification],
     ) -> dict[tuple[str, str], str]:
-        raise NotImplementedError("phase 0b")
+        async with self._db.tenant_tx(tenant_id) as cur:
+            return await lexical.get_parent_blocks(
+                cur, tenant_id, keys, allowed_classifications=allowed_classifications
+            )
 
     async def count_stale_analyzer(
         self,
@@ -345,12 +387,21 @@ class PostgresVectorRepository(VectorRepository):
         embedding_dim: int,
         allowed_classifications: frozenset[Classification],
     ) -> int:
-        raise NotImplementedError("phase 0b")
+        async with self._db.tenant_tx(tenant_id) as cur:
+            return await lexical.count_stale_analyzer(
+                cur,
+                tenant_id,
+                analyzer_version=analyzer_version,
+                embedding_model=embedding_model,
+                embedding_dim=embedding_dim,
+                allowed_classifications=allowed_classifications,
+            )
 
     async def list_document_ids(
         self, tenant_id: str, *, after: str | None = None, limit: int = 1000
     ) -> list[str]:
-        raise NotImplementedError("phase 0b")
+        async with self._db.tenant_tx(tenant_id) as cur:
+            return await lexical.list_document_ids(cur, tenant_id, after=after, limit=limit)
 
     async def count(self, tenant_id: str) -> int:
         async with self._db.tenant_tx(tenant_id) as cur:

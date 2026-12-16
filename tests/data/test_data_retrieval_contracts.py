@@ -26,9 +26,9 @@ from rag_harness_service.models.domain import (
 )
 from rag_harness_service.repositories.base import Bm25Params, VectorRepository
 from rag_harness_service.repositories.memory import (
-    InMemoryTraceRepository,
     InMemoryVectorRepository,
 )
+from rag_harness_service.repositories.postgres import lexical as postgres_lexical
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from rag_harness_service.retrieval.config import (
     BASELINE_DENSE,
@@ -313,43 +313,7 @@ def test_new_dataclass_fields_are_keyword_only_or_defaulted_so_old_constructors_
     assert all(fields[name].kw_only for name in new_chunk_fields)
 
 
-async def test_trace_records_round_trip_the_new_diagnostics_fields_in_memory():
-    # Postgres columns arrive with migration 0003 (Phase 0b), which must lift this test into
-    # tests/contract: until then the Postgres trace repository does NOT persist these two fields.
-    from datetime import UTC, datetime
-
-    repo = InMemoryTraceRepository()
-    record = TraceRecord(
-        trace_id="tr",
-        tenant_id="t",
-        user_id="u",
-        thread_id="th",
-        question="q",
-        effective_question="q",
-        retrieved_doc_ids=(),
-        retrieved_chunk_ids=(),
-        answer="a",
-        model_alias="smart",
-        model_id=None,
-        prompt_version="v1",
-        skill_name=None,
-        skill_version=None,
-        execution_modes=(),
-        citations_verified=True,
-        unknown_citations=(),
-        origin="api",
-        created_at=datetime.now(UTC),
-        retrieval_config_hash="abc",
-        retrieval_diagnostics={"total_ms": 1.5, "stages": []},
-    )
-
-    await repo.save(record)
-
-    saved = await repo.get("t", "tr")
-    assert (saved.retrieval_config_hash, saved.retrieval_diagnostics) == (
-        "abc",
-        {"total_ms": 1.5, "stages": []},
-    )
+def test_trace_diagnostics_fields_default_to_none():
     defaults = {f.name: f.default for f in dataclasses.fields(TraceRecord)}
     assert defaults["retrieval_config_hash"] is None
     assert defaults["retrieval_diagnostics"] is None
@@ -478,18 +442,35 @@ async def test_the_lexical_searches_are_stubs_for_slice_l_in_memory():
         )
 
 
-async def test_postgres_refuses_loudly_to_drop_lexical_data_until_phase_0b():
-    # no database is touched: the refusal happens before any connection is used
-    repo = PostgresVectorRepository(None)
-    chunk = _chunk(analyzer_version="a1-x", terms={"a": 1}, term_count=1)
+async def test_postgres_postings_writer_refuses_loudly_until_the_lexical_slice():
+    # a loud stub, never a silent drop: a chunk with terms or identifiers is refused, a chunk with
+    # neither writes nothing and needs no statement. No database is touched.
+    class NoCursor:
+        async def execute(self, *args, **kwargs):  # pragma: no cover - must never be called
+            raise AssertionError("no statement expected")
 
-    with pytest.raises(NotImplementedError, match="phase 0b"):
-        await repo.upsert_document("t", "d", [chunk], owner_user_id="u", source_name="s")
-    with pytest.raises(NotImplementedError, match="phase 0b"):
-        await repo.upsert_document(
-            "t", "d", [_chunk()], owner_user_id="u", source_name="s", chunker_version="c1-x"
+    with pytest.raises(NotImplementedError, match="slice L"):
+        await postgres_lexical.insert_index_rows(
+            NoCursor(), "t", "d", [_chunk(analyzer_version="a1-x", terms={"a": 1}, term_count=1)]
         )
+    with pytest.raises(NotImplementedError, match="slice L"):
+        await postgres_lexical.insert_index_rows(
+            NoCursor(),
+            "t",
+            "d",
+            [
+                _chunk(
+                    analyzer_version="a1-x",
+                    term_count=0,
+                    identifiers=(IdentifierOccurrence("sku", "A1", 1),),
+                )
+            ],
+        )
+    await postgres_lexical.insert_index_rows(
+        NoCursor(), "t", "d", [_chunk(analyzer_version="a1-x", term_count=0), _chunk()]
+    )
     # an invalid upsert still fails validation first, with the ValueError the contract promises
+    repo = PostgresVectorRepository(None)
     with pytest.raises(ValueError, match="term_count"):
         await repo.upsert_document(
             "t",
@@ -497,4 +478,16 @@ async def test_postgres_refuses_loudly_to_drop_lexical_data_until_phase_0b():
             [_chunk(analyzer_version="a1-x", terms={"a": 1}, term_count=5)],
             owner_user_id="u",
             source_name="s",
+        )
+
+    with pytest.raises(NotImplementedError, match="slice L"):
+        await postgres_lexical.search_identifiers(
+            NoCursor(),
+            "t",
+            ["A1"],
+            analyzer_version="a1-x",
+            embedding_model="m",
+            query_embedding=(1.0,),
+            allowed_classifications=ALL,
+            top_k=1,
         )

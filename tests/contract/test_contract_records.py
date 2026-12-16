@@ -129,6 +129,26 @@ async def test_trace_round_trips_every_field_with_tuples(repos) -> None:
     assert isinstance(got.retrieved_doc_ids, tuple) and isinstance(got.unknown_citations, tuple)
 
 
+async def test_trace_round_trips_the_retrieval_config_hash_and_diagnostics(repos) -> None:
+    diagnostics = {
+        "total_ms": 1.5,
+        "stages": [{"name": "dense", "ms": 0.5, "kept": 3, "legs": ["dense"], "ok": True}],
+        "note": None,
+    }
+    await repos.traces.save(
+        make_trace(retrieval_config_hash="a" * 16, retrieval_diagnostics=diagnostics)
+    )
+    await repos.traces.save(make_trace("t2"))
+
+    got = await repos.traces.get("tenant-a", "t1")
+    plain = await repos.traces.get("tenant-a", "t2")
+
+    assert (got.retrieval_config_hash, got.retrieval_diagnostics) == ("a" * 16, diagnostics)
+    assert (plain.retrieval_config_hash, plain.retrieval_diagnostics) == (None, None)
+    listed = await repos.traces.list_for_thread("tenant-a", "th1")
+    assert [t.retrieval_diagnostics for t in listed] == [diagnostics, None]
+
+
 @pytest.mark.parametrize("level", [None, *Classification])
 async def test_trace_max_classification_round_trips(repos, level) -> None:
     await repos.traces.save(make_trace(max_classification=level))

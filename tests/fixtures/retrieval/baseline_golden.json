@@ -1,0 +1,1313 @@
+{
+ "embedding_dim": 256,
+ "runs": [
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-214l#00000",
+    "alpha-e1333#00000",
+    "alpha-sku-398#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423",
+    "alpha-sku-214l",
+    "alpha-e1333",
+    "alpha-sku-398"
+   ],
+   "question": "In the record table for E1423, what is the warranty period?",
+   "scores": [
+    0.230769230769,
+    0.201801838199,
+    0.190885428893,
+    0.045596075259,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-214l#00000",
+    "alpha-e1333#00000",
+    "alpha-sku-398#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423",
+    "alpha-sku-214l",
+    "alpha-e1333",
+    "alpha-sku-398"
+   ],
+   "question": "In the record table for E1423, what is the warranty period?",
+   "scores": [
+    0.230769230769,
+    0.201801838199,
+    0.190885428893,
+    0.045596075259,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-e1423#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-e1423",
+    "alpha-sku-398",
+    "alpha-sku-214",
+    "alpha-sku-214l"
+   ],
+   "question": "In the record table for E1423, what is the bin location?",
+   "scores": [
+    0.201801838199,
+    0.093761446188,
+    0.076923076923,
+    0.063628476298
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-e1423#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-e1423",
+    "alpha-sku-398",
+    "alpha-sku-214",
+    "alpha-sku-214l"
+   ],
+   "question": "In the record table for E1423, what is the bin location?",
+   "scores": [
+    0.201801838199,
+    0.093761446188,
+    0.076923076923,
+    0.063628476298
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214l#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-214l",
+    "alpha-sku-398",
+    "alpha-sku-214",
+    "alpha-e1423"
+   ],
+   "question": "What is the net weight of SKU-214L?",
+   "scores": [
+    0.405553552827,
+    0.298807152334,
+    0.294174202707,
+    0.085749292571
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214l#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-214l",
+    "alpha-sku-398",
+    "alpha-sku-214",
+    "alpha-e1423"
+   ],
+   "question": "What is the net weight of SKU-214L?",
+   "scores": [
+    0.405553552827,
+    0.298807152334,
+    0.294174202707,
+    0.085749292571
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576l#00000",
+    "beta-sku-576#00000",
+    "beta-v-798#00000",
+    "beta-sku-647#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576l",
+    "beta-sku-576",
+    "beta-v-798",
+    "beta-sku-647"
+   ],
+   "question": "What is the bin location of SKU-576L?",
+   "scores": [
+    0.36514837167,
+    0.342997170285,
+    0.188982236505,
+    0.114707866935
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576l#00000",
+    "beta-sku-576#00000",
+    "beta-v-798#00000",
+    "beta-sku-647#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576l",
+    "beta-sku-576",
+    "beta-v-798",
+    "beta-sku-647"
+   ],
+   "question": "What is the bin location of SKU-576L?",
+   "scores": [
+    0.36514837167,
+    0.342997170285,
+    0.188982236505,
+    0.114707866935
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-e1423#00000",
+    "alpha-sku-214#00000"
+   ],
+   "clearance": "public",
+   "doc_ids": [
+    "alpha-e1423",
+    "alpha-sku-214"
+   ],
+   "question": "What is the bin location of E1333?",
+   "scores": [
+    0.183339699406,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-e1423#00000",
+    "alpha-sku-214#00000"
+   ],
+   "clearance": "public",
+   "doc_ids": [
+    "alpha-e1423",
+    "alpha-sku-214"
+   ],
+   "question": "What is the bin location of E1333?",
+   "scores": [
+    0.183339699406,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576#00000",
+    "beta-sku-576l#00000",
+    "beta-e1893#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-sku-647",
+    "beta-sku-576",
+    "beta-sku-576l",
+    "beta-e1893"
+   ],
+   "question": "What is the warranty period of SKU-588?",
+   "scores": [
+    0.294174202707,
+    0.229415733871,
+    0.171498585143,
+    0.091287092918,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576#00000",
+    "beta-sku-576l#00000",
+    "beta-e1893#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-sku-647",
+    "beta-sku-576",
+    "beta-sku-576l",
+    "beta-e1893",
+    "beta-v-798"
+   ],
+   "question": "What is the warranty period of SKU-588?",
+   "scores": [
+    0.294174202707,
+    0.229415733871,
+    0.171498585143,
+    0.091287092918,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-398#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-214#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-398",
+    "alpha-e1423",
+    "alpha-sku-214",
+    "alpha-sku-214l"
+   ],
+   "question": "What is the bin location of SKU-382?",
+   "scores": [
+    0.239045721867,
+    0.171498585143,
+    0.098058067569,
+    0.081110710565
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-398#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-214#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-398",
+    "alpha-e1423",
+    "alpha-sku-214",
+    "alpha-sku-214l"
+   ],
+   "question": "What is the bin location of SKU-382?",
+   "scores": [
+    0.239045721867,
+    0.171498585143,
+    0.098058067569,
+    0.081110710565
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-v-798#00000",
+    "beta-sku-576#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-v-798",
+    "beta-sku-576",
+    "beta-sku-647",
+    "beta-sku-576l"
+   ],
+   "question": "What is the unit price of V-536?",
+   "scores": [
+    0.283473354757,
+    0.171498585143,
+    0.057353933468,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-v-798#00000",
+    "beta-sku-576#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-v-798",
+    "beta-sku-576",
+    "beta-sku-647",
+    "beta-sku-576l"
+   ],
+   "question": "What is the unit price of V-536?",
+   "scores": [
+    0.283473354757,
+    0.171498585143,
+    0.057353933468,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576l#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-sku-647",
+    "beta-sku-576l",
+    "beta-v-798"
+   ],
+   "question": "What is the lead time of SKU-702?",
+   "scores": [
+    0.171498585143,
+    0.114707866935,
+    0.091287092918,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576l#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-sku-647",
+    "beta-sku-576l",
+    "beta-v-798"
+   ],
+   "question": "What is the lead time of SKU-702?",
+   "scores": [
+    0.171498585143,
+    0.114707866935,
+    0.091287092918,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000"
+   ],
+   "clearance": "public",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423"
+   ],
+   "question": "What is the unit price of SKU-265?",
+   "scores": [
+    0.098058067569,
+    0.085749292571
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000"
+   ],
+   "clearance": "public",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423"
+   ],
+   "question": "What is the unit price of SKU-265?",
+   "scores": [
+    0.098058067569,
+    0.085749292571
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-e1531#00000",
+    "beta-v-536#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576#00000",
+    "beta-sku-588#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-e1531",
+    "beta-v-536",
+    "beta-sku-647",
+    "beta-sku-576",
+    "beta-sku-588"
+   ],
+   "question": "How long is the warranty on the braided bolt?",
+   "scores": [
+    0.27914526312,
+    0.250872603002,
+    0.244557994022,
+    0.146254484825,
+    0.103417537999
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-e1531#00000",
+    "beta-v-536#00000",
+    "beta-sku-647#00000",
+    "beta-sku-576#00000",
+    "beta-sku-588#00000",
+    "beta-e1893#00000",
+    "beta-sku-576l#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-e1531",
+    "beta-v-536",
+    "beta-sku-647",
+    "beta-sku-576",
+    "beta-sku-588",
+    "beta-e1893",
+    "beta-sku-576l",
+    "beta-v-798"
+   ],
+   "question": "How long is the warranty on the braided bolt?",
+   "scores": [
+    0.27914526312,
+    0.250872603002,
+    0.244557994022,
+    0.146254484825,
+    0.103417537999,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-398#00000",
+    "alpha-e1333#00000",
+    "alpha-e1109#00000",
+    "alpha-sku-382#00000",
+    "alpha-e1423#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "alpha-sku-398",
+    "alpha-e1333",
+    "alpha-e1109",
+    "alpha-sku-382",
+    "alpha-e1423"
+   ],
+   "question": "What does the hex fitting weigh?",
+   "scores": [
+    0.276026223737,
+    0.201346816564,
+    0.124514561273,
+    0.116642368704,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52",
+    "1ec37e19f45525863de63fb5009be2b40b500e30446caebb5514718e32fb3308",
+    "26bb938bca7aeb1b008e99b9d74c8b79e8c30a3d73e9572d2399c066431b7907",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-398#00000",
+    "alpha-e1333#00000",
+    "alpha-e1109#00000",
+    "alpha-sku-382#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-214#00000",
+    "alpha-sku-214l#00000",
+    "alpha-v-374#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "alpha-sku-398",
+    "alpha-e1333",
+    "alpha-e1109",
+    "alpha-sku-382",
+    "alpha-e1423",
+    "alpha-sku-214",
+    "alpha-sku-214l",
+    "alpha-v-374"
+   ],
+   "question": "What does the hex fitting weigh?",
+   "scores": [
+    0.276026223737,
+    0.201346816564,
+    0.124514561273,
+    0.116642368704,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52",
+    "1ec37e19f45525863de63fb5009be2b40b500e30446caebb5514718e32fb3308",
+    "26bb938bca7aeb1b008e99b9d74c8b79e8c30a3d73e9572d2399c066431b7907",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "50fcfd57b6b3fd09f033fd0e5d3a86341ad2b8884c1493f791bfac4fb6b7795d"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-v-798#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-576#00000",
+    "beta-sku-647#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-v-798",
+    "beta-sku-576l",
+    "beta-sku-576",
+    "beta-sku-647"
+   ],
+   "question": "What is the bin location of V-798?",
+   "scores": [
+    0.377964473009,
+    0.273861278753,
+    0.257247877714,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-v-798#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-576#00000",
+    "beta-sku-647#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-v-798",
+    "beta-sku-576l",
+    "beta-sku-576",
+    "beta-sku-647"
+   ],
+   "question": "What is the bin location of V-798?",
+   "scores": [
+    0.377964473009,
+    0.273861278753,
+    0.257247877714,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-v-798#00000",
+    "beta-sku-576#00000",
+    "beta-e1893#00000",
+    "beta-sku-576l#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-v-798",
+    "beta-sku-576",
+    "beta-e1893",
+    "beta-sku-576l"
+   ],
+   "question": "What is the unit price of V-798?",
+   "scores": [
+    0.588348405415,
+    0.377964473009,
+    0.171498585143,
+    0.091287092918,
+    0.091287092918
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-v-798#00000",
+    "beta-sku-576#00000",
+    "beta-e1893#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-647#00000"
+   ],
+   "clearance": "confidential",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-v-798",
+    "beta-sku-576",
+    "beta-e1893",
+    "beta-sku-576l",
+    "beta-sku-647"
+   ],
+   "question": "What is the unit price of V-798?",
+   "scores": [
+    0.588348405415,
+    0.377964473009,
+    0.171498585143,
+    0.091287092918,
+    0.091287092918,
+    0.057353933468
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-e1531#00000",
+    "beta-v-536#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-588#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-e1531",
+    "beta-v-536",
+    "beta-sku-576l",
+    "beta-sku-588"
+   ],
+   "question": "What is the net weight of SKU-214?",
+   "scores": [
+    0.342997170285,
+    0.327326835354,
+    0.294174202707,
+    0.273861278753,
+    0.121267812518
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-e1531#00000",
+    "beta-v-536#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-588#00000",
+    "beta-sku-647#00000",
+    "beta-e1893#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-e1531",
+    "beta-v-536",
+    "beta-sku-576l",
+    "beta-sku-588",
+    "beta-sku-647",
+    "beta-e1893",
+    "beta-v-798"
+   ],
+   "question": "What is the net weight of SKU-214?",
+   "scores": [
+    0.342997170285,
+    0.327326835354,
+    0.294174202707,
+    0.273861278753,
+    0.121267812518,
+    0.114707866935,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-sku-576#00000",
+    "beta-e1531#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-588#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-sku-576",
+    "beta-e1531",
+    "beta-sku-576l",
+    "beta-sku-588"
+   ],
+   "question": "What is the bin location of SKU-398?",
+   "scores": [
+    0.392232270276,
+    0.342997170285,
+    0.327326835354,
+    0.273861278753,
+    0.242535625036
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-v-536#00000",
+    "beta-sku-576#00000",
+    "beta-e1531#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-588#00000",
+    "beta-v-798#00000",
+    "beta-sku-647#00000",
+    "beta-e1893#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "beta-v-536",
+    "beta-sku-576",
+    "beta-e1531",
+    "beta-sku-576l",
+    "beta-sku-588",
+    "beta-v-798",
+    "beta-sku-647",
+    "beta-e1893"
+   ],
+   "question": "What is the bin location of SKU-398?",
+   "scores": [
+    0.392232270276,
+    0.342997170285,
+    0.327326835354,
+    0.273861278753,
+    0.242535625036,
+    0.188982236505,
+    0.114707866935,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "8654217832210bebc5361771d9e4d63c256d3cbd90ac1844c8ccc6e80fa7eecd",
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "ee4532295ce54273ee0cf20995dc484ea213a8c230dd0285173cb0cc80c539ea",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "b81957aed014ab1f79631d6c2b833c6374291cda444e9b23e6af72b47aa9d604",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "438481ac11026f80c8b9f6ad84b2aa6f948c75034f95996db8fc5e934af1f703"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423",
+    "alpha-sku-398",
+    "alpha-sku-214l"
+   ],
+   "question": "What is the lead time of SKU-901?",
+   "scores": [
+    0.196116135138,
+    0.171498585143,
+    0.119522860933,
+    0.081110710565
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "alpha-sku-214#00000",
+    "alpha-e1423#00000",
+    "alpha-sku-398#00000",
+    "alpha-sku-214l#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "alpha-sku-214",
+    "alpha-e1423",
+    "alpha-sku-398",
+    "alpha-sku-214l"
+   ],
+   "question": "What is the lead time of SKU-901?",
+   "scores": [
+    0.196116135138,
+    0.171498585143,
+    0.119522860933,
+    0.081110710565
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "alpha",
+   "text_sha256": [
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-647#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-sku-576l",
+    "beta-sku-647",
+    "beta-v-798"
+   ],
+   "question": "What is the lead time of E9001?",
+   "scores": [
+    0.091669849703,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "beta-sku-576#00000",
+    "beta-sku-576l#00000",
+    "beta-sku-647#00000",
+    "beta-v-798#00000"
+   ],
+   "clearance": "internal",
+   "doc_ids": [
+    "beta-sku-576",
+    "beta-sku-576l",
+    "beta-sku-647",
+    "beta-v-798"
+   ],
+   "question": "What is the lead time of E9001?",
+   "scores": [
+    0.091669849703,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "stale_embedding_chunks": 0,
+   "tenant": "beta",
+   "text_sha256": [
+    "348ea150ba2bd76e24850ce12318df83a3ced0d9f521abf5e05ee3e287fbceef",
+    "4f9dc0aa3c04a736dc47639fe5787f0cfccd6449c84452232a237e0be1796901",
+    "878f012eb90dc6d297210332b82b564825ef729eb2bc345c4f58625b590f5232",
+    "12e71a3723b184b88d6166102938fa8d501d08ddb72f5a75c82036c261eb80e8"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [
+    "gamma-v-135#00000",
+    "gamma-sku-382#00000",
+    "gamma-v-374#00000",
+    "gamma-sku-265#00000",
+    "gamma-e1333#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "gamma-v-135",
+    "gamma-sku-382",
+    "gamma-v-374",
+    "gamma-sku-265",
+    "gamma-e1333"
+   ],
+   "question": "What is the unit price of E1109 forged press?",
+   "scores": [
+    0.47619047619,
+    0.428571428571,
+    0.314269680527,
+    0.258198889747,
+    0.164398987305
+   ],
+   "stale_embedding_chunks": 1,
+   "tenant": "gamma",
+   "text_sha256": [
+    "48ef61ca4636b39bce9e90ecc558ddd641d64e896d3e6f0478ad6e99717e8e0d",
+    "26bb938bca7aeb1b008e99b9d74c8b79e8c30a3d73e9572d2399c066431b7907",
+    "50fcfd57b6b3fd09f033fd0e5d3a86341ad2b8884c1493f791bfac4fb6b7795d",
+    "1195f1fe505b6150cbdc36e501df0f0ad1d81f00798220216b1c09ef2c8c075a",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52"
+   ],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [
+    "gamma-v-135#00000",
+    "gamma-sku-382#00000",
+    "gamma-v-374#00000",
+    "gamma-sku-265#00000",
+    "gamma-e1333#00000",
+    "gamma-sku-214l#00000",
+    "gamma-sku-398#00000",
+    "gamma-e1423#00000",
+    "gamma-sku-214#00000"
+   ],
+   "clearance": "restricted",
+   "doc_ids": [
+    "gamma-v-135",
+    "gamma-sku-382",
+    "gamma-v-374",
+    "gamma-sku-265",
+    "gamma-e1333",
+    "gamma-sku-214l",
+    "gamma-sku-398",
+    "gamma-e1423",
+    "gamma-sku-214"
+   ],
+   "question": "What is the unit price of E1109 forged press?",
+   "scores": [
+    0.47619047619,
+    0.428571428571,
+    0.314269680527,
+    0.258198889747,
+    0.164398987305,
+    0.15294382258,
+    0.112687233964,
+    0.080845208345,
+    0.0
+   ],
+   "stale_embedding_chunks": 1,
+   "tenant": "gamma",
+   "text_sha256": [
+    "48ef61ca4636b39bce9e90ecc558ddd641d64e896d3e6f0478ad6e99717e8e0d",
+    "26bb938bca7aeb1b008e99b9d74c8b79e8c30a3d73e9572d2399c066431b7907",
+    "50fcfd57b6b3fd09f033fd0e5d3a86341ad2b8884c1493f791bfac4fb6b7795d",
+    "1195f1fe505b6150cbdc36e501df0f0ad1d81f00798220216b1c09ef2c8c075a",
+    "393c314da810cefb373544767ef094dfe6649a02b3794aecb44c5cb768208a52",
+    "e33b01e33d8f6a31e01d1d2cfb539229ba1a60180bb47f6de62c472fcd48c175",
+    "648fb6c7a3ca953ce9aaa579ab262ae024b9a773f75a5f6f30b2f95ccfd404c3",
+    "d656cffa69af155d12dd2a8df5b6ec8779385c0b4e05ab8f8248ee2dbd6403f8",
+    "eaa796873e1305140b1aae41b030469168be184f0877737fd4dded67dd677ee4"
+   ],
+   "top_k": 50
+  },
+  {
+   "chunk_ids": [],
+   "clearance": "public",
+   "doc_ids": [],
+   "question": "zzqq nonexistent wording xyzzy",
+   "scores": [],
+   "stale_embedding_chunks": 0,
+   "tenant": "gamma",
+   "text_sha256": [],
+   "top_k": 5
+  },
+  {
+   "chunk_ids": [],
+   "clearance": "public",
+   "doc_ids": [],
+   "question": "zzqq nonexistent wording xyzzy",
+   "scores": [],
+   "stale_embedding_chunks": 0,
+   "tenant": "gamma",
+   "text_sha256": [],
+   "top_k": 50
+  }
+ ],
+ "top_ks": [
+  5,
+  50
+ ]
+}

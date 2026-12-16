@@ -45,6 +45,8 @@ documents = sa.Table(
     sa.Column("chunk_count", sa.Integer(), nullable=False),
     _timestamp("created_at"),
     _timestamp("updated_at"),
+    sa.Column("analyzer_version", sa.Text(), nullable=True),
+    sa.Column("chunker_version", sa.Text(), nullable=True),
     sa.PrimaryKeyConstraint("tenant_id", "doc_id", name="documents_pkey"),
     sa.CheckConstraint(
         f"classification IN {CLASSIFICATIONS}", name="documents_classification_check"
@@ -52,6 +54,22 @@ documents = sa.Table(
     sa.CheckConstraint("embedding_model <> ''", name="documents_embedding_model_check"),
     sa.CheckConstraint("embedding_dim BETWEEN 1 AND 16000", name="documents_embedding_dim_check"),
     sa.CheckConstraint("chunk_count >= 1", name="documents_chunk_count_check"),
+)
+
+chunk_parents = sa.Table(
+    "chunk_parents",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("parent_id", sa.Text(collation="C"), nullable=False),
+    sa.Column("text", sa.Text(), nullable=False),
+    sa.PrimaryKeyConstraint("tenant_id", "doc_id", "parent_id", name="chunk_parents_pkey"),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "doc_id"],
+        ["rag.documents.tenant_id", "rag.documents.doc_id"],
+        name="chunk_parents_tenant_id_doc_id_fkey",
+        ondelete="CASCADE",
+    ),
 )
 
 chunks = sa.Table(
@@ -70,6 +88,9 @@ chunks = sa.Table(
         nullable=False,
         server_default=sa.text("'{}'::jsonb"),
     ),
+    sa.Column("analyzer_version", sa.Text(), nullable=True),
+    sa.Column("term_count", sa.Integer(), nullable=True),
+    sa.Column("parent_id", sa.Text(collation="C"), nullable=True),
     sa.PrimaryKeyConstraint("tenant_id", "doc_id", "chunk_id", name="chunks_pkey"),
     sa.ForeignKeyConstraint(
         ["tenant_id", "doc_id"],
@@ -77,9 +98,61 @@ chunks = sa.Table(
         name="chunks_tenant_id_doc_id_fkey",
         ondelete="CASCADE",
     ),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "doc_id", "parent_id"],
+        ["rag.chunk_parents.tenant_id", "rag.chunk_parents.doc_id", "rag.chunk_parents.parent_id"],
+        name="chunks_parent_fk",
+        ondelete="CASCADE",
+    ),
     sa.CheckConstraint("vector_dims(embedding) = embedding_dim", name="chunks_check"),
-    # NO hnsw/ivfflat index: search is exact (filter-before-rank). A gate test enforces this.
+    sa.CheckConstraint("term_count >= 0", name="chunks_term_count_check"),
+    sa.CheckConstraint(
+        "(analyzer_version IS NULL) = (term_count IS NULL)", name="chunks_lexical_stamp"
+    ),
+    # Every index is a btree: search is exact (filter-before-rank). An access-method gate enforces
+    # this (no hnsw, ivfflat or approximate full-text index).
     sa.Index("chunks_search_idx", "tenant_id", "embedding_model", "embedding_dim"),
+)
+
+chunk_terms = sa.Table(
+    "chunk_terms",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("chunk_id", sa.Text(collation="C"), nullable=False),
+    sa.Column("term", sa.Text(collation="C"), nullable=False),
+    sa.Column("tf", sa.Integer(), nullable=False),
+    sa.PrimaryKeyConstraint("tenant_id", "doc_id", "chunk_id", "term", name="chunk_terms_pkey"),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "doc_id", "chunk_id"],
+        ["rag.chunks.tenant_id", "rag.chunks.doc_id", "rag.chunks.chunk_id"],
+        name="chunk_terms_chunk_fkey",
+        ondelete="CASCADE",
+    ),
+    sa.CheckConstraint("tf >= 1", name="chunk_terms_tf_check"),
+    sa.Index("chunk_terms_term_idx", "tenant_id", "term"),
+)
+
+chunk_identifiers = sa.Table(
+    "chunk_identifiers",
+    metadata,
+    sa.Column("tenant_id", sa.Text(), nullable=False),
+    sa.Column("doc_id", sa.Text(), nullable=False),
+    sa.Column("chunk_id", sa.Text(collation="C"), nullable=False),
+    sa.Column("kind", sa.Text(), nullable=False),
+    sa.Column("value", sa.Text(collation="C"), nullable=False),
+    sa.Column("count", sa.Integer(), nullable=False),
+    sa.PrimaryKeyConstraint(
+        "tenant_id", "doc_id", "chunk_id", "kind", "value", name="chunk_identifiers_pkey"
+    ),
+    sa.ForeignKeyConstraint(
+        ["tenant_id", "doc_id", "chunk_id"],
+        ["rag.chunks.tenant_id", "rag.chunks.doc_id", "rag.chunks.chunk_id"],
+        name="chunk_identifiers_chunk_fkey",
+        ondelete="CASCADE",
+    ),
+    sa.CheckConstraint("count >= 1", name="chunk_identifiers_count_check"),
+    sa.Index("chunk_identifiers_value_idx", "tenant_id", "value"),
 )
 
 ingest_jobs = sa.Table(
@@ -167,6 +240,8 @@ traces = sa.Table(
     sa.Column("origin", sa.Text(), nullable=False),
     sa.Column("max_classification", sa.Text(), nullable=True),
     _timestamp("created_at"),
+    sa.Column("retrieval_config_hash", sa.Text(), nullable=True),
+    sa.Column("retrieval_diagnostics", postgresql.JSONB(), nullable=True),
     sa.PrimaryKeyConstraint("tenant_id", "trace_id", name="traces_pkey"),
     sa.CheckConstraint("origin IN ('api','eval')", name="traces_origin_check"),
     sa.CheckConstraint(

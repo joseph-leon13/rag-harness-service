@@ -73,7 +73,7 @@ def test_sweep_revision_pins_the_constants_the_repository_shares() -> None:
 
 # --- check_state: the refusals, decided without a database (U6, U7, U8 and the legacy ledger) ---
 
-KNOWN = {"0001", "0002", "0003"}
+KNOWN = {"0001", "0002", "0003", "0004"}
 
 
 def state(
@@ -92,7 +92,7 @@ def test_tables_without_a_revision_record_are_refused() -> None:
         check_state(state(tables=True), KNOWN)
 
 
-@pytest.mark.parametrize("revision", ["0999", "abc123", "0004"])
+@pytest.mark.parametrize("revision", ["0999", "abc123", "0005"])
 def test_a_revision_this_build_does_not_know_is_refused(revision: str) -> None:
     with pytest.raises(MigrationError, match="does not know"):
         check_state(state((revision,), tables=True), KNOWN)

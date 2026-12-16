@@ -19,6 +19,9 @@ TENANT_TABLES = {
     "chunks",
     "ingest_jobs",
     "ingest_uploads",
+    "chunk_parents",
+    "chunk_terms",
+    "chunk_identifiers",
     "traces",
     "feedback",
     "eval_examples",
@@ -51,13 +54,41 @@ def test_every_tenant_table_has_rls_and_a_policy(pg_migrated: PgUrls) -> None:
     assert {n for n, (_, _, has) in by_name.items() if not has} <= UNSCOPED_TABLES
 
 
-def test_no_approximate_vector_index(pg_migrated: PgUrls) -> None:
-    rows = _admin_rows(
-        pg_migrated,
-        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'rag' "
-        "AND (indexdef ILIKE '%hnsw%' OR indexdef ILIKE '%ivfflat%')",
-    )
-    assert rows == []
+ACCESS_METHODS_SQL = (
+    "SELECT c.relname, am.amname FROM pg_index i "
+    "JOIN pg_class c ON c.oid = i.indexrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_am am ON am.oid = c.relam "
+    "WHERE n.nspname = 'rag'"
+)
+
+
+def non_btree_indexes(rows: list[tuple]) -> list[tuple]:
+    return [(name, method) for name, method in rows if method != "btree"]
+
+
+def test_every_index_in_the_rag_schema_is_a_btree(pg_migrated: PgUrls) -> None:
+    """Search is exact (filter-before-rank): no hnsw, ivfflat, bm25, gin or any other access
+    method may appear, because an approximate or corpus-wide index can leak hidden rows."""
+    rows = _admin_rows(pg_migrated, ACCESS_METHODS_SQL)
+    assert len(rows) >= 10, "the gate saw too few indexes: is the schema migrated?"
+    assert non_btree_indexes(rows) == []
+
+
+def test_the_access_method_gate_names_a_non_btree_index() -> None:
+    assert non_btree_indexes([("a", "btree"), ("b", "hnsw"), ("c", "gin")]) == [
+        ("b", "hnsw"),
+        ("c", "gin"),
+    ]
+
+
+def test_the_access_method_gate_sees_a_real_non_btree_index(pg_clean: PgUrls) -> None:
+    """The query itself can fail: a GIN index built inside a rolled-back transaction shows up."""
+    with psycopg.connect(pg_clean.admin) as conn:
+        conn.execute("CREATE INDEX probe_gin ON rag.chunks USING gin (metadata)")
+        rows = conn.execute(ACCESS_METHODS_SQL).fetchall()
+        conn.rollback()
+    assert ("probe_gin", "gin") in non_btree_indexes(rows)
 
 
 def test_app_role_cannot_create_in_our_schemas(pg_migrated: PgUrls) -> None:

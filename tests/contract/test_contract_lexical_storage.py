@@ -1,16 +1,17 @@
-"""Lexical storage contract of VectorRepository (Phase 3, Phase 0a): the upsert validation rules,
-stamps, parent blocks, stale-analyzer counting and document listing.
+"""Lexical storage contract of VectorRepository: the upsert validation rules, stamps, parent
+blocks, stale-analyzer counting and document listing. Every test runs on the in-memory reference
+AND on Postgres, which is where a divergence from the reference would show up.
 
-Phase 0a implements the contract on the in-memory reference only. The Postgres parameter skips with
-an explicit reason; Phase 0b deletes `_memory_only` below so the SAME tests then run on Postgres,
-which is where a divergence from the reference would show up.
-
-Where the in-memory reference could differ from Postgres (notes for Phase 0b):
- * list_document_ids orders by Python codepoint; Postgres needs COLLATE "C" on the ORDER BY and on
-   the `after` comparison (test_list_document_ids_orders_by_codepoint).
+Where the two backends could differ, and the test that pins each:
+ * list_document_ids orders by Python codepoint; Postgres uses COLLATE "C" on the ORDER BY and on
+   the `after` comparison (test_list_document_ids_orders_by_codepoint_and_pages_with_after).
  * a search hit must NOT carry terms/identifiers (SQL never selects postings with a hit); the
-   reference strips them explicitly (test_search_hits_never_carry_postings).
- * every ValueError must be raised BEFORE any write; the reference validates before locking.
+   reference strips them explicitly (test_search_hits_never_carry_postings_but_keep_the_stamp...).
+ * every ValueError must be raised BEFORE any write; both backends validate before locking.
+
+Postings (terms and identifiers) are written by the lexical slice: until it lands, the Postgres
+repository refuses to store them, so the tests that need postings run on the reference only
+(`postings_supported`), and the lexical slice lifts that guard.
 """
 
 import dataclasses
@@ -27,11 +28,9 @@ MODEL = "m1"
 AV = "a1-testtesttesttest"
 
 
-@pytest.fixture
-def lexrepos(repos):
-    if repos.backend != "memory":  # _memory_only: Phase 0b threads Postgres, then delete this
-        pytest.skip("Phase 0b threads the lexical columns and tables through Postgres")
-    return repos
+def postings_supported(repos) -> bool:
+    """False while the Postgres backend cannot yet store terms or identifiers (lexical slice)."""
+    return repos.backend == "memory"
 
 
 def chunk(
@@ -49,7 +48,7 @@ def chunk(
     parent_id: str | None = None,
 ) -> ChunkRecord:
     if terms is None:
-        terms = {"alpha": 2, "beta": 1} if analyzer is not None else {}
+        terms = {}  # stamped but posting-free by default: storable on both backends
     if term_count == -1:
         term_count = sum(terms.values()) if analyzer is not None else None
     return ChunkRecord(
@@ -158,8 +157,8 @@ BAD_UPSERTS = {
 
 
 @pytest.mark.parametrize("case", sorted(BAD_UPSERTS))
-async def test_invalid_lexical_data_is_refused_and_nothing_is_written(lexrepos, case):
-    repo = lexrepos.vectors
+async def test_invalid_lexical_data_is_refused_and_nothing_is_written(repos, case):
+    repo = repos.vectors
     chunks, kwargs = BAD_UPSERTS[case]("t1", "doc")
 
     with pytest.raises(ValueError):
@@ -169,8 +168,8 @@ async def test_invalid_lexical_data_is_refused_and_nothing_is_written(lexrepos, 
     assert await repo.count("t1") == 0
 
 
-async def test_a_refused_replacement_keeps_the_old_document_untouched(lexrepos):
-    repo = lexrepos.vectors
+async def test_a_refused_replacement_keeps_the_old_document_untouched(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -197,8 +196,8 @@ async def test_a_refused_replacement_keeps_the_old_document_untouched(lexrepos):
     }
 
 
-async def test_data_without_a_lexical_stamp_is_valid_and_has_null_stamps(lexrepos):
-    repo = lexrepos.vectors
+async def test_data_without_a_lexical_stamp_is_valid_and_has_null_stamps(repos):
+    repo = repos.vectors
 
     await upsert(repo, "t1", "plain", [chunk("t1", "plain", 0, analyzer=None)])
 
@@ -209,8 +208,8 @@ async def test_data_without_a_lexical_stamp_is_valid_and_has_null_stamps(lexrepo
 # ------------------------------------------------------------------------------------- stamps
 
 
-async def test_the_document_row_carries_both_stamps(lexrepos):
-    repo = lexrepos.vectors
+async def test_the_document_row_carries_both_stamps(repos):
+    repo = repos.vectors
 
     await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0)], chunker_version="c1-abc")
 
@@ -218,8 +217,8 @@ async def test_the_document_row_carries_both_stamps(lexrepos):
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-abc")
 
 
-async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parents(lexrepos):
-    repo = lexrepos.vectors
+async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parents(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -254,8 +253,8 @@ async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parent
 # --------------------------------------------------------------------------- search hits
 
 
-async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(lexrepos):
-    repo = lexrepos.vectors
+async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -266,7 +265,9 @@ async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(le
                 "doc",
                 0,
                 parent_id="p1",
-                identifiers=(IdentifierOccurrence("sku", "A1", 2),),
+                identifiers=(
+                    (IdentifierOccurrence("sku", "A1", 2),) if postings_supported(repos) else ()
+                ),
             )
         ],
         parents=[ParentBlock("p1", "parent text")],
@@ -281,23 +282,25 @@ async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(le
     assert hit.dense_score == hit.score  # dense search: the native score IS the cosine
 
 
-async def test_the_stored_terms_survive_a_search(lexrepos):
+async def test_the_stored_terms_survive_a_search(repos):
     """Stripping hits must not strip the STORED record (the lexical legs read it later)."""
-    repo = lexrepos.vectors
-    await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0)])
+    if repos.backend != "memory":
+        pytest.skip("reads the in-memory store directly; SQL postings are the lexical slice's")
+    repo = repos.vectors
+    await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0, terms={"alpha": 2, "beta": 1})])
 
     await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
     await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
 
-    stored = lexrepos.vectors._store["t1"]["doc"].chunks[0]
+    stored = repos.vectors._store["t1"]["doc"].chunks[0]
     assert stored.terms == {"alpha": 2, "beta": 1}
 
 
 # ---------------------------------------------------------------------------- parent blocks
 
 
-async def test_get_parent_blocks_returns_only_readable_known_keys(lexrepos):
-    repo = lexrepos.vectors
+async def test_get_parent_blocks_returns_only_readable_known_keys(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -323,8 +326,8 @@ async def test_get_parent_blocks_returns_only_readable_known_keys(lexrepos):
     assert found == {("open", "p1"): "open parent"}
 
 
-async def test_get_parent_blocks_is_tenant_scoped(lexrepos):
-    repo = lexrepos.vectors
+async def test_get_parent_blocks_is_tenant_scoped(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -336,8 +339,8 @@ async def test_get_parent_blocks_is_tenant_scoped(lexrepos):
     assert await repo.get_parent_blocks("t2", [("doc", "p1")], allowed_classifications=ALL) == {}
 
 
-async def test_delete_removes_the_parent_blocks(lexrepos):
-    repo = lexrepos.vectors
+async def test_delete_removes_the_parent_blocks(repos):
+    repo = repos.vectors
     await upsert(
         repo,
         "t1",
@@ -354,8 +357,8 @@ async def test_delete_removes_the_parent_blocks(lexrepos):
 # ---------------------------------------------------------------------- stale analyzer count
 
 
-async def test_count_stale_analyzer_counts_readable_searchable_chunks_with_another_stamp(lexrepos):
-    repo = lexrepos.vectors
+async def test_count_stale_analyzer_counts_readable_searchable_chunks_with_another_stamp(repos):
+    repo = repos.vectors
     kw = {"analyzer_version": AV, "embedding_model": MODEL, "embedding_dim": 2}
     await upsert(repo, "t1", "current", [chunk("t1", "current", i) for i in range(2)])
     await upsert(repo, "t1", "old", [chunk("t1", "old", i, analyzer="a1-old") for i in range(3)])
@@ -378,8 +381,8 @@ async def test_count_stale_analyzer_counts_readable_searchable_chunks_with_anoth
     assert await repo.count_stale_analyzer("t1", allowed_classifications=ALL, **kw) == 5
 
 
-async def test_count_stale_analyzer_is_zero_when_everything_matches(lexrepos):
-    repo = lexrepos.vectors
+async def test_count_stale_analyzer_is_zero_when_everything_matches(repos):
+    repo = repos.vectors
     await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0)])
 
     assert (
@@ -397,8 +400,8 @@ async def test_count_stale_analyzer_is_zero_when_everything_matches(lexrepos):
 # ------------------------------------------------------------------------- list_document_ids
 
 
-async def test_list_document_ids_orders_by_codepoint_and_pages_with_after(lexrepos):
-    repo = lexrepos.vectors
+async def test_list_document_ids_orders_by_codepoint_and_pages_with_after(repos):
+    repo = repos.vectors
     ids = ["b", "B", "a.b", "a-b", "a_b", "a", "0", "Z"]
     for doc in ids:
         await upsert(repo, "t1", doc, [chunk("t1", doc, 0)])
@@ -412,8 +415,8 @@ async def test_list_document_ids_orders_by_codepoint_and_pages_with_after(lexrep
     assert await repo.list_document_ids("t1", after="b") == []
 
 
-async def test_list_document_ids_covers_every_classification_and_only_this_tenant(lexrepos):
-    repo = lexrepos.vectors
+async def test_list_document_ids_covers_every_classification_and_only_this_tenant(repos):
+    repo = repos.vectors
     await upsert(repo, "t1", "open", [chunk("t1", "open", 0)])
     await upsert(
         repo, "t1", "secret", [chunk("t1", "secret", 0, classification=Classification.RESTRICTED)]
@@ -424,15 +427,15 @@ async def test_list_document_ids_covers_every_classification_and_only_this_tenan
 
 
 @pytest.mark.parametrize("limit", [0, -1])
-async def test_list_document_ids_with_a_non_positive_limit_is_empty(lexrepos, limit):
-    repo = lexrepos.vectors
+async def test_list_document_ids_with_a_non_positive_limit_is_empty(repos, limit):
+    repo = repos.vectors
     await upsert(repo, "t1", "open", [chunk("t1", "open", 0)])
 
     assert await repo.list_document_ids("t1", limit=limit) == []
 
 
-async def test_list_document_ids_of_an_unknown_tenant_is_empty(lexrepos):
-    assert await lexrepos.vectors.list_document_ids("nobody") == []
+async def test_list_document_ids_of_an_unknown_tenant_is_empty(repos):
+    assert await repos.vectors.list_document_ids("nobody") == []
 
 
 # ------------------------------------------------------------------------ misc invariants
