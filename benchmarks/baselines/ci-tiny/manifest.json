@@ -1,0 +1,66 @@
+{
+  "config": {
+    "chunking": {
+      "overlap": 150,
+      "size": 1000
+    },
+    "depth": {
+      "chunks": 200,
+      "docs": 100
+    },
+    "embedding": {
+      "alias": "embed",
+      "dimensions": null,
+      "document_prefix_sha": "e3b0c44298fc",
+      "identity": "embed",
+      "query_prefix_sha": "e3b0c44298fc"
+    },
+    "k_values": [
+      1,
+      3,
+      5,
+      10,
+      100
+    ],
+    "retrieval": {
+      "mode": "dense",
+      "top_k": 10
+    }
+  },
+  "config_hash": "7c83f74c76b9c65a561a751e5e09a37a235fc7bb635d08f9339ac6a73d30c9d5",
+  "created_at": "2026-12-16T16:03:57.695219Z",
+  "dataset": {
+    "license": "hand-written for this project",
+    "n_docs": 20,
+    "n_queries": 9,
+    "name": "tiny",
+    "sha256": "07d5f831cd743ce280e6f02fac4469ab7c95317bd39f5c02959cbe2bead22230",
+    "split": "test",
+    "version": "1"
+  },
+  "depth_chunks": 200,
+  "depth_docs": 100,
+  "environment": {
+    "backend": "memory",
+    "database": null,
+    "embedding_endpoint": null,
+    "git_dirty": null,
+    "git_sha": "c542fe252d91c332f634965d79802264d98abbb8",
+    "package_version": "0.1.0",
+    "platform": "linux",
+    "python": "3.12.2"
+  },
+  "index_fingerprint": "69764e715dd5fbe50ddc5c59c917dfbf96591246eb027c6345a1a331fd7093d9",
+  "kind": "retrieval",
+  "repeats": 1,
+  "run_id": "ci-tiny",
+  "schema_version": 1,
+  "seed": 20260101,
+  "served_models": [
+    {
+      "alias": "embed",
+      "model_id": "embed-fake-1",
+      "model_name": "fake/hashing-256"
+    }
+  ]
+}

@@ -243,6 +243,8 @@ RESTRICTED_ROWS_PIN = {
     "opentelemetry.sdk.trace.export": ["core/telemetry.py"],
     "opentelemetry.trace": ["core/observability.py", "core/telemetry.py"],
     "os": [BOOTSTRAP, CONFIG, TRACING],
+    "platform": ["evals/environment.py"],
+    "sqlite3": ["evals/embedding_cache.py"],
     "sys": [BOOTSTRAP, "migrations/cli.py"],
     "zipfile": [EVAL_DATASETS],
     "zlib": [EVAL_DATASETS],
@@ -273,7 +275,7 @@ def test_every_deny_table_is_pinned_literally() -> None:
     assert set(gate.ENV_ALLOWED) == {CONFIG, TRACING}
     assert set(gate.FORBIDDEN_DEPENDENCIES) == DEPENDENCIES_PIN
     assert gate.CLIENT_MODULE == "rag_harness_service.gateway.client"
-    assert set(gate.CLIENT_IMPORTERS) == {"container.py"}
+    assert set(gate.CLIENT_IMPORTERS) == {"container.py", "evals/environment.py"}
     assert set(gate.CLIENT_PUBLIC_NAMES) == {"GatewayModelProvider"}
 
 

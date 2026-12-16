@@ -609,6 +609,48 @@ client-supplied `api_base` and similar). The observed statuses are committed in
 needs a real model is the manual checklist in
 [ADR 0002](docs/adr/0002-litellm-gateway-is-the-only-model-path.md).
 
+## Benchmarks (`rag-eval`)
+
+`rag-eval` measures retrieval on a dataset and writes run artifacts. Today it measures the service's
+dense-only retrieval: the same `redact_pii`, the same indexing function the ingestion service uses,
+the same `retrieve_with_diagnostics`. It needs no FastAPI and never imports the API container.
+
+```bash
+cp .env.example .env.eval     # then set GATEWAY_BASE_URL, GATEWAY_API_KEY (the eval host's own
+                              # scoped key), EMBEDDING_ALIAS and, for Postgres, DATABASE_URL
+uv run rag-eval doctor                                  # env, database guard, Gateway verify
+uv run rag-eval datasets list
+uv run rag-eval datasets fetch scifact                  # public BEIR archive, md5-checked
+uv run rag-eval run --dataset scifact --split test --config benchmarks/configs/baseline_dense.yaml
+uv run rag-eval compare RUN_A RUN_B                     # exit 0; 2 when the runs are not comparable
+uv run rag-eval freeze RUN --name my-baseline           # copies into benchmarks/baselines/
+uv run rag-eval gate --baseline benchmarks/baselines/my-baseline \
+    --config benchmarks/configs/baseline_dense.yaml     # exit 1 when a metric or a hard-zero moved
+uv run rag-eval synth generate --seed 1 --out .cache/rag-eval/datasets/synthetic-tech
+```
+
+Runs, the dataset cache and the embedding cache (`embeddings.sqlite`) live in `.cache/rag-eval/`,
+which is gitignored. The cache key includes the model name the Gateway reports on a probe call at
+the start of a run, so repointing an alias never reuses old vectors; if the Gateway does not name
+its model, the cache is refused. Every run records the models that served it. The default backend
+is memory; `--backend postgres` refuses any database whose name does not end in `_eval`, and any
+`DATABASE_URL` whose query string has a parameter other than `sslmode` or `connect_timeout`. Tenants
+the runner writes are named `eval-{dataset}-{fingerprint}-{tenant_key}`, and every runner write
+path refuses a tenant without the `eval-` prefix before writing anything. The fingerprint includes
+the model name the Gateway reports on a probe call (made on every run, with or without the cache),
+so an alias repointed at another model gets a new index; a Gateway that does not name its model
+fails the run.
+
+Exit codes: `0` ok; `1` a gate failed or a `doctor` check failed (Gateway, database); `2` refused
+(runs not comparable, a missing or invalid env file or config, a guard, a locked embedding cache;
+`doctor` returns 2 for a missing or invalid env file).
+
+`benchmarks/baselines/ci-tiny/` was produced on the committed `tiny` fixture with a deterministic
+hashing embedder; a test reruns it and fails the build if the metrics move or a hidden document
+leaks. Numbers from a local-model run are development plumbing figures, not benchmark results. The
+miss tags that need the staged retrieval pipeline (`never_fetched`, `fused_out`, `filtered`) and
+the answer (e2e) mode come with it.
+
 ## Answer-quality scoring
 
 Model-judged scores (DeepEval and RAGAS) live in a separate project, `evals/quality/`, with its own

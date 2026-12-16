@@ -71,6 +71,10 @@ PREFLIGHT = "gateway/preflight.py"
 BOOTSTRAP = "gateway/bootstrap.py"
 # The eval dataset downloader is the one non-Gateway network client (public BEIR archives).
 EVAL_DATASETS = "evals/datasets/cache.py"
+# The eval host builds the same GatewayModelProvider as the service (no FastAPI container), and
+# keeps the embedding cache (stdlib sqlite3, a local file) in one file.
+EVAL_ENVIRONMENT = "evals/environment.py"
+EVAL_EMBEDDING_CACHE = "evals/embedding_cache.py"
 TRACING_GUARD = "core/tracing_guard.py"
 CONFIG = "core/config.py"
 # OpenTelemetry: providers, exporters and metrics live in TELEMETRY; spans (the only place a span
@@ -228,7 +232,7 @@ MEMBER_NOT_MODULE: frozenset[str] = frozenset({"os.path"})
 
 # G11: the seam module and who may import which name from it.
 CLIENT_MODULE = f"{PACKAGE}.gateway.client"
-CLIENT_IMPORTERS = frozenset({"container.py"})
+CLIENT_IMPORTERS = frozenset({"container.py", EVAL_ENVIRONMENT})
 CLIENT_PUBLIC_NAMES = frozenset({"GatewayModelProvider"})
 
 # G10: the import allowlist. Key = exact dotted module as imported; value = files that may import
@@ -305,6 +309,7 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "opentelemetry.trace": frozenset({OBSERVABILITY, TELEMETRY}),
     "os": frozenset({CONFIG, TRACING_GUARD, BOOTSTRAP}),
     "pathlib": ANYWHERE,
+    "platform": frozenset({EVAL_ENVIRONMENT}),
     "pgvector": ANYWHERE,
     "pgvector.psycopg": ANYWHERE,
     "pgvector.sqlalchemy": ANYWHERE,
@@ -322,6 +327,7 @@ IMPORT_ALLOWLIST: dict[str, frozenset[str] | None] = {
     "random": ANYWHERE,
     "re": ANYWHERE,
     "sqlalchemy": ANYWHERE,
+    "sqlite3": frozenset({EVAL_EMBEDDING_CACHE}),
     "sqlalchemy.dialects.postgresql": ANYWHERE,
     "sqlalchemy.exc": ANYWHERE,
     "sqlalchemy.pool": ANYWHERE,

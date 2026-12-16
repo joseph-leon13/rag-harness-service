@@ -1,0 +1,17 @@
+# Registered before any candidate run: the rules compare and gate apply, fixed in git history.
+# The numbers are provisional until the owner confirms them.
+schema_version: 1
+registered: 2026-12-16
+primary_metric: ndcg@10
+decision_split: test
+datasets: [scifact]
+adopt_macro_mean_delta_min: 0.01
+adopt_pooled_ci_lower_gt: 0.0
+max_single_dataset_drop: 0.02
+hard_zero: [hidden_leaks, permission_violations]
+bm25_sanity_band:
+  scifact: [0.615, 0.715]
+n_resamples: 2000
+confidence: 0.95
+seed: 1
+ci_abs_tolerance: 1.0e-6

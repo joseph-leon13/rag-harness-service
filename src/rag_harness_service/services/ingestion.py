@@ -11,7 +11,6 @@ from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import (
     CircuitOpenError,
     ClearanceExceededError,
-    IngestionError,
     InvalidRequestError,
     JobNotFoundError,
     PayloadTooLargeError,
@@ -23,19 +22,18 @@ from rag_harness_service.core.resilience import BreakerRegistry, CircuitBreaker
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.telemetry import count_ingest_job, count_ingest_retry
 from rag_harness_service.core.text import NUL, strip_nul
-from rag_harness_service.gateway.embeddings import build_embedder, embedding_identity
-from rag_harness_service.gateway.errors import KINDS, describe_upstream_error, upstream_failure
+from rag_harness_service.gateway.embeddings import embedding_identity
+from rag_harness_service.gateway.errors import KINDS, describe_upstream_error
 from rag_harness_service.gateway.types import ModelProvider
 from rag_harness_service.models.domain import (
     DOC_ID_RE,
-    ChunkRecord,
     DocumentInfo,
     IngestJob,
     JobStatus,
     StoredUpload,
 )
 from rag_harness_service.pipelines.ingestion.chunking import chunk_text
-from rag_harness_service.pipelines.ingestion.embedding import embed_in_batches
+from rag_harness_service.pipelines.ingestion.indexing import index_document
 from rag_harness_service.pipelines.ingestion.parsers import check_suffix, parse_bytes
 from rag_harness_service.repositories.base import BlobStore, JobRepository, VectorRepository
 from rag_harness_service.repositories.postgres.transient import is_transient_database_error
@@ -515,61 +513,26 @@ class IngestionService:
         content_type: str | None,
         embedding_model: str,
     ) -> int:
-        settings = self._settings
         parsed = await asyncio.to_thread(
             parse_bytes, content, filename=job.source_name, content_type=content_type
         )
-        if not parsed.text.strip():
-            raise IngestionError("no text could be extracted from the document")
-        texts = await asyncio.to_thread(
-            chunk_text,
-            parsed.text,
-            chunk_size=settings.chunk_size,
-            chunk_overlap=settings.chunk_overlap,
-        )
-        if not texts:
-            raise IngestionError("document produced no chunks")
-        spec = settings.embedding_spec
-        alias = spec.alias
-        try:
-            vectors = await embed_in_batches(
-                build_embedder(self._models, spec),
-                texts,
-                batch_size=settings.embed_batch_size,
-                concurrency=settings.embed_concurrency,
-                breaker=self._embed_breaker(),
-            )
-        except ServiceError:  # includes CircuitOpenError and the malformed-response tollgate
-            raise
-        except Exception as exc:  # the same classification as the query path (its own log line)
-            raise upstream_failure(exc, alias=alias, what="embedding call") from exc
-        records = [
-            ChunkRecord(
-                tenant_id=job.tenant_id,
-                doc_id=job.doc_id,
-                chunk_id=f"{job.doc_id}#{index:05d}",
-                text=text,
-                embedding=tuple(float(value) for value in vector),
-                classification=job.classification,
-                metadata={
-                    **parsed.metadata,
-                    "source_name": job.source_name,
-                    "chunk_index": str(index),
-                    "embedding_model": embedding_model,
-                },
-                embedding_model=embedding_model,
-            )
-            for index, (text, vector) in enumerate(zip(texts, vectors, strict=True))
-        ]
-        return await self._vectors.upsert_document(
-            job.tenant_id,
-            job.doc_id,
-            records,
-            owner_user_id=identity.user_id,
+        return await index_document(
+            settings=self._settings,
+            models=self._models,
+            vectors=self._vectors,
+            tenant_id=job.tenant_id,
+            doc_id=job.doc_id,
+            text=parsed.text,
             source_name=job.source_name,
+            classification=job.classification,
+            owner_user_id=identity.user_id,
+            metadata=parsed.metadata,
+            embedding_model=embedding_model,
+            breaker=self._embed_breaker(),
             guard=lambda existing: self._check_replace_allowed(
                 identity, existing, job.classification
             ),
+            chunk=chunk_text,  # this module's name, so a test can observe the chunking thread
         )
 
     async def _mark_failed(self, job: IngestJob, error: str) -> None:

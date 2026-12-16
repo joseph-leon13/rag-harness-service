@@ -253,9 +253,11 @@ def test_chunk_contracts_default_to_no_parent_and_no_metadata():
     assert plan.parents == ()
 
 
-def test_the_rag_eval_entry_point_exists_until_slice_e4_fills_it_in():
-    with pytest.raises(NotImplementedError, match="slice E4"):
-        cli.main()
+def test_the_rag_eval_entry_point_requires_a_command():
+    with pytest.raises(SystemExit) as refused:
+        cli.main([])
+
+    assert refused.value.code == 2
 
 
 def test_the_repository_factory_builds_the_memory_backend_without_a_database():
@@ -298,6 +300,12 @@ def test_the_factory_chooses_postgres_only_on_the_postgres_setting():
         "rag_harness_service.evals.datasets.synthetic_loader",
         "rag_harness_service.evals.synthetic.generator",
         "rag_harness_service.evals.synthetic.llm_render",
+        "rag_harness_service.evals.environment",
+        "rag_harness_service.evals.runner",
+        "rag_harness_service.evals.embedding_cache",
+        "rag_harness_service.evals.run_config",
+        "rag_harness_service.evals.miss_tags",
+        "rag_harness_service.pipelines.ingestion.indexing",
     ],
 )
 def test_the_eval_side_modules_never_import_fastapi_or_the_api_container(module):

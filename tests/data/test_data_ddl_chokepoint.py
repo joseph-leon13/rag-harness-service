@@ -24,13 +24,17 @@ DDL = re.compile(
 )
 PRIVILEGE_STATEMENT = re.compile(r"^\s*(GRANT|REVOKE)\s", re.IGNORECASE)
 SCHEMA_CALLS = frozenset({"create_all", "drop_all", "setup"})
+# The one other schema in the package: the eval embedding cache is a local sqlite file the runner
+# creates for itself (stdlib sqlite3, import-allowlisted for this file alone). It is not the
+# service's database and no role or tenant data lives in it.
+SQLITE_CACHE_FILES = frozenset({"evals/embedding_cache.py"})
 
 
 def ddl_violations(root: Path, exempt: Path) -> list[str]:
     """One line per violation in every .py file under `root` that is not under `exempt`."""
     found = []
     for path in sorted(root.rglob("*.py")):
-        if exempt in path.parents:
+        if exempt in path.parents or path.relative_to(root).as_posix() in SQLITE_CACHE_FILES:
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             where = f"{path.relative_to(root)}:{getattr(node, 'lineno', 0)}"
