@@ -1,0 +1,12 @@
+schema_version: 1
+name: bad_identifier_merge
+version: 1
+description: Two spellings that normalize to one identifier value.
+identifiers:
+  - kind: code
+    pattern: '\b[Ee]\d{4}\b'
+    case: upper
+    examples: [E1042, e1042]
+synonyms:
+  distinct:
+    - [E1042, e1042]

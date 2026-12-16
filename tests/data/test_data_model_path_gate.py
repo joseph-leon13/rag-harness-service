@@ -225,7 +225,7 @@ DEPENDENCIES_PIN = {
 RESTRICTED_ROWS_PIN = {
     "httpx": [CLIENT, BOOTSTRAP, PREFLIGHT, EVAL_DATASETS],
     "gzip": ["evals/runs/storage.py"],
-    "importlib.resources": ["migrations/versioning.py"],
+    "importlib.resources": ["domain_profile/loader.py", "migrations/versioning.py"],
     "langchain_openai": [CLIENT],
     "langsmith": [TRACING],
     "openai": [CLIENT],
@@ -244,6 +244,7 @@ RESTRICTED_ROWS_PIN = {
     "opentelemetry.trace": ["core/observability.py", "core/telemetry.py"],
     "os": [BOOTSTRAP, CONFIG, TRACING],
     "platform": ["evals/environment.py"],
+    "snowballstemmer": ["retrieval/lexical/analyzer.py"],
     "sqlite3": ["evals/embedding_cache.py"],
     "sys": [BOOTSTRAP, "migrations/cli.py"],
     "zipfile": [EVAL_DATASETS],

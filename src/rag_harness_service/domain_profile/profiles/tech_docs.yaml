@@ -1,0 +1,34 @@
+# Technical documentation: error codes, versions, tickets and hex values are matched exactly.
+schema_version: 1
+name: tech_docs
+version: 1
+description: Technical documentation with error codes, version numbers, ticket keys and hex values.
+analyzer:
+  unicode_form: NFKC
+  stopwords: english_minimal
+  stemmer: english
+identifiers:
+  - kind: error_code
+    pattern: '\b[A-Z]{1,5}-?\d{3,6}\b'
+    case: upper
+    examples: [E1042, ERR-4031, HTTP404]
+    counter_examples: [E12, ABCDEFG1042, v2.3]
+  - kind: version
+    pattern: '\bv?\d+\.\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.]+)?\b'
+    case: lower
+    examples: [v2.3.1, "2.3", 1.2.3.4, v1.0.0-rc.1]
+    counter_examples: [v2, "304", version]
+  - kind: ticket
+    pattern: '\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b'
+    case: upper
+    examples: [ABC-1234, AB-1, SKU-304]
+    counter_examples: [E1042, a-1, X-1]
+  - kind: hex
+    pattern: '\b0x[0-9A-Fa-f]{2,16}\b'
+    case: lower
+    examples: ["0x1F", "0xDEADBEEF"]
+    counter_examples: ["0x1", "1F", "0xZZ"]
+chunking:
+  strategy: table_aware
+checks:
+  families: [exact_value, identifier, numeric, refusal]

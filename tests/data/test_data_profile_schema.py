@@ -118,12 +118,13 @@ def test_chunking_overlap_alone_is_resolved_later_against_the_setting():
     assert ChunkingSpec(chunk_overlap=50).chunk_size is None
 
 
-def test_the_loader_signature_is_frozen_and_unimplemented_until_slice_p():
+def test_the_loader_signature_is_frozen_and_the_default_profile_loads():
     signature = inspect.signature(loader.load_profile)
 
     assert list(signature.parameters) == ["ref", "chunk_size", "chunk_overlap"]
     assert signature.parameters["chunk_size"].kind is inspect.Parameter.KEYWORD_ONLY
     assert signature.parameters["chunk_overlap"].kind is inspect.Parameter.KEYWORD_ONLY
     assert signature.return_annotation is LoadedProfile
-    with pytest.raises(NotImplementedError, match="slice P"):
-        loader.load_profile("default", chunk_size=1000, chunk_overlap=150)
+    assert isinstance(
+        loader.load_profile("default", chunk_size=1000, chunk_overlap=150), LoadedProfile
+    )

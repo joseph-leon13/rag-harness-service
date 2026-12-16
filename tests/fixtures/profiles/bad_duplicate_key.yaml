@@ -1,0 +1,5 @@
+schema_version: 1
+name: bad_duplicate_key
+version: 1
+version: 2
+description: The version key is written twice.

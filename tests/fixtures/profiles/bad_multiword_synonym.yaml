@@ -1,0 +1,7 @@
+schema_version: 1
+name: bad_multiword_synonym
+version: 1
+description: A synonym entry that analyzes to two tokens.
+synonyms:
+  groups:
+    - [hot dog, sausage]

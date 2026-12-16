@@ -1,0 +1,13 @@
+# Generic English profile: no domain vocabulary, no identifiers, no synonyms.
+schema_version: 1
+name: default
+version: 1
+description: Generic English text; no domain vocabulary.
+analyzer:
+  unicode_form: NFKC
+  stopwords: english_minimal
+  stemmer: english
+chunking:
+  strategy: recursive
+checks:
+  families: [exact_value, refusal]

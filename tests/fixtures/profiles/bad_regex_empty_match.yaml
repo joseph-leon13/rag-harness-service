@@ -1,0 +1,8 @@
+schema_version: 1
+name: bad_regex_empty_match
+version: 1
+description: An identifier pattern that matches the empty string.
+identifiers:
+  - kind: anything
+    pattern: 'x*'
+    examples: [xx]

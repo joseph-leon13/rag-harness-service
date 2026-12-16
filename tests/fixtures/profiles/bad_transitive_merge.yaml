@@ -1,0 +1,11 @@
+schema_version: 1
+name: bad_transitive_merge
+version: 1
+description: A distinct pair merged only through a chain of groups.
+synonyms:
+  groups:
+    - [alpha, beta]
+    - [beta, gamma]
+    - [gamma, delta]
+  distinct:
+    - [alpha, delta]

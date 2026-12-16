@@ -1,0 +1,10 @@
+schema_version: 1
+name: bad_analyzer_merge
+version: 1
+description: A char_map that erases L so a distinct pair analyzes to one token.
+analyzer:
+  char_map:
+    L: ''
+synonyms:
+  distinct:
+    - ['304L', '304']

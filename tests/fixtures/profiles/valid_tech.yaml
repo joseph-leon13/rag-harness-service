@@ -1,0 +1,18 @@
+# A comment that must not change the checksum.
+schema_version: 1
+name: valid_tech
+version: 2
+description: Tech profile with identifiers and synonyms.
+identifiers:
+  - kind: sku
+    pattern: '\bSKU-\d{2,6}[A-Z]?\b'
+    case: upper
+    examples: [SKU-304, SKU-304L]
+    counter_examples: [SKU-1, sku]
+synonyms:
+  groups:
+    - [colour, color]
+    - [car, automobile, vehicle]
+  distinct:
+    - [car, bus]
+    - [SKU-304, SKU-304L]
