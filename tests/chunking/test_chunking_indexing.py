@@ -17,6 +17,7 @@ from rag_harness_service.repositories.memory import (
 )
 from rag_harness_service.retrieval.lexical.analyzer import ProfileAnalyzer
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity(tenant_id="svc", user_id="alice", clearance=Classification.CONFIDENTIAL)
@@ -85,7 +86,7 @@ async def lexical_hits(vectors, profile, query: str):
         analyzer_version=profile.analyzer_version,
         embedding_model=embedding_identity(settings().embedding_spec),
         query_embedding=HashingEmbeddings().embed_query(query),
-        allowed_classifications=ALLOWED,
+        scope=scope_allowing("svc", ALLOWED),
         top_k=10,
         params=Bm25Params(k1=1.2, b=0.75),
     )
@@ -115,7 +116,7 @@ async def test_a_markdown_table_cell_is_found_and_its_parent_is_stored() -> None
     hits = await lexical_hits(vectors, profile, "F-60-75")
     assert [h.chunk.text for h in hits] == ["| part | bin |\n| --- | --- |\n| hex bolt | F-60-75 |"]
     parents = await vectors.get_parent_blocks(
-        "svc", [("d1", hits[0].chunk.parent_id)], allowed_classifications=ALLOWED
+        "svc", [("d1", hits[0].chunk.parent_id)], scope=scope_allowing("svc", ALLOWED)
     )
     assert "G-12-03" in parents[("d1", hits[0].chunk.parent_id)]  # the whole table is the parent
 
@@ -145,7 +146,7 @@ async def test_without_a_profile_nothing_lexical_is_written_and_nothing_is_stamp
         analyzer_version=reference.analyzer_version,
         embedding_model=embedding_identity(settings().embedding_spec),
         embedding_dim=HashingEmbeddings().dim,
-        allowed_classifications=ALLOWED,
+        scope=scope_allowing("svc", ALLOWED),
     )
     assert stale > 0  # un-stamped chunks count as stale
 
@@ -159,7 +160,7 @@ async def test_a_changed_analyzer_makes_the_document_stale_and_reingest_clears_i
     count = dict(
         embedding_model=embedding_identity(settings().embedding_spec),
         embedding_dim=HashingEmbeddings().dim,
-        allowed_classifications=ALLOWED,
+        scope=scope_allowing("svc", ALLOWED),
     )
 
     assert (

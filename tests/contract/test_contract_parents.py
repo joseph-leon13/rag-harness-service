@@ -6,6 +6,7 @@ import dataclasses
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ParentBlock
 from rag_harness_service.repositories.base import Bm25Params
+from tests.authzhelpers import scope_allowing
 from tests.lexicalhelpers import MODEL, QUERY, analyzer, indexed_chunk, terms_of_text
 
 ALL = frozenset(Classification)
@@ -25,7 +26,7 @@ async def searches(repo, tenant="t1"):
         analyzer_version=analyzer().version,
         embedding_model=MODEL,
         query_embedding=QUERY,
-        allowed_classifications=ALL,
+        scope=scope_allowing(tenant, ALL),
         top_k=10,
         params=Bm25Params(k1=1.2, b=0.75),
     )
@@ -35,10 +36,12 @@ async def searches(repo, tenant="t1"):
         analyzer_version=analyzer().version,
         embedding_model=MODEL,
         query_embedding=QUERY,
-        allowed_classifications=ALL,
+        scope=scope_allowing(tenant, ALL),
         top_k=10,
     )
-    parents = await repo.get_parent_blocks(tenant, [("doc", "p1")], allowed_classifications=ALL)
+    parents = await repo.get_parent_blocks(
+        tenant, [("doc", "p1")], scope=scope_allowing(tenant, ALL)
+    )
     return lexical, by_identifier, parents
 
 
@@ -57,11 +60,11 @@ async def test_unreadable_unknown_and_foreign_parent_keys_are_all_absent(repos):
 
     keys = [("doc", "p1"), ("secret", "p1"), ("doc", "nope"), ("ghost", "p1")]
 
-    assert await repo.get_parent_blocks("t1", keys, allowed_classifications=LOW) == {
+    assert await repo.get_parent_blocks("t1", keys, scope=scope_allowing("t1", LOW)) == {
         ("doc", "p1"): "readable"
     }
-    assert await repo.get_parent_blocks("t2", keys, allowed_classifications=ALL) == {}
-    assert await repo.get_parent_blocks("t1", [], allowed_classifications=ALL) == {}
+    assert await repo.get_parent_blocks("t2", keys, scope=scope_allowing("t2", ALL)) == {}
+    assert await repo.get_parent_blocks("t1", [], scope=scope_allowing("t1", ALL)) == {}
 
 
 async def test_deleting_a_document_removes_parents_terms_and_identifiers(repos):
@@ -84,7 +87,7 @@ async def test_a_replacement_drops_the_old_parents_and_postings(repos):
 
     lexical, by_identifier, parents = await searches(repo)
     assert (lexical, by_identifier, parents) == ([], [], {})
-    assert await repo.get_parent_blocks("t1", [("doc", "p2")], allowed_classifications=ALL) == {
+    assert await repo.get_parent_blocks("t1", [("doc", "p2")], scope=scope_allowing("t1", ALL)) == {
         ("doc", "p2"): "new parent"
     }
 
@@ -92,9 +95,11 @@ async def test_a_replacement_drops_the_old_parents_and_postings(repos):
 async def test_reclassifying_a_document_hides_its_parents_from_lower_readers(repos):
     repo = repos.vectors
     await put(repo, "t1", "doc", [parented()], [ParentBlock("p1", "parent text")])
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=LOW)
+    assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", LOW))
 
     await repo.reclassify_document("t1", "doc", Classification.RESTRICTED)
 
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=LOW) == {}
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=ALL)
+    assert (
+        await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", LOW)) == {}
+    )
+    assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL))

@@ -1,7 +1,8 @@
 """The read-path chokepoint: every retrieval (graph node, retrieval-only eval) goes through here.
 
-A thin shim over `retrieval.pipeline.run_retrieval`: it builds the request from the identity,
-times and counts the call, and returns the same public shapes as before.
+A thin shim over `retrieval.pipeline.run_retrieval`: it builds the request from the identity (the
+one place a request's visibility scope is minted), times and counts the call, and returns the same
+public shapes as before.
 """
 
 import time
@@ -66,7 +67,7 @@ async def _retrieve(
 ) -> RetrievalResult:
     request = RetrievalRequest(
         tenant_id=identity.tenant_id,
-        allowed_classifications=identity.readable_classifications(),
+        scope=deps.policy.scope_for(identity),
         question=question,
         top_k=top_k,
         config=config,

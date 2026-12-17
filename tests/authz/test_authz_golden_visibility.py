@@ -42,6 +42,7 @@ from rag_harness_service.retrieval.stages.query import QueryStage
 from tests.api import conftest as api_conftest
 from tests.api.apihelpers import ApiRig
 from tests.api.conftest import RigFactory
+from tests.authzhelpers import scope_allowing
 from tests.fakes import auth_header
 from tests.retrievalhelpers import Env, build_env
 
@@ -233,7 +234,7 @@ async def retrieval_record(env: Env, who: dict[str, Any]) -> dict[str, Any]:
     for question in QUESTIONS:
         request = RetrievalRequest(
             tenant_id=TENANT,
-            allowed_classifications=allowed,
+            scope=scope_allowing(TENANT, allowed),
             question=question,
             top_k=5,
             config=CONFIG,
@@ -265,7 +266,7 @@ async def parent_and_stale_record(env: Env, who: dict[str, Any]) -> dict[str, An
     allowed = identity_of(who).readable_classifications()
     request = RetrievalRequest(
         tenant_id=TENANT,
-        allowed_classifications=frozenset(Classification),
+        scope=scope_allowing(TENANT, frozenset(Classification)),
         question=QUESTIONS[0],
         top_k=5,
         config=CONFIG,
@@ -276,7 +277,7 @@ async def parent_and_stale_record(env: Env, who: dict[str, Any]) -> dict[str, An
         TENANT,
         query.embedding,
         embedding_model=query.embedding_model,
-        allowed_classifications=frozenset(Classification),
+        scope=scope_allowing(TENANT, frozenset(Classification)),
         top_k=LIMIT,
     ):
         if hit.chunk.parent_id is not None:
@@ -284,7 +285,7 @@ async def parent_and_stale_record(env: Env, who: dict[str, Any]) -> dict[str, An
     # the other tenant's parent is asked for too (under this tenant): it must never come back
     keys.add((OTHER_TENANT_PARENTED, "p1"))
     found = await env.vectors.get_parent_blocks(
-        TENANT, sorted(keys), allowed_classifications=allowed
+        TENANT, sorted(keys), scope=scope_allowing(TENANT, allowed)
     )
     return {
         "parent_keys_asked": len(keys),
@@ -296,14 +297,14 @@ async def parent_and_stale_record(env: Env, who: dict[str, Any]) -> dict[str, An
             TENANT,
             embedding_model=query.embedding_model,
             embedding_dim=len(query.embedding),
-            allowed_classifications=allowed,
+            scope=scope_allowing(TENANT, allowed),
         ),
         "stale_analyzer_chunks": await env.vectors.count_stale_analyzer(
             TENANT,
             analyzer_version=query.analyzer_version,
             embedding_model=query.embedding_model,
             embedding_dim=len(query.embedding),
-            allowed_classifications=allowed,
+            scope=scope_allowing(TENANT, allowed),
         ),
     }
 

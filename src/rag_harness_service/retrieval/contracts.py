@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol
 
-from rag_harness_service.core.security.identity import Classification
+from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.models.domain import (
     ChunkRecord,
     IdentifierOccurrence,
@@ -31,12 +31,16 @@ STAGE_ORDER: Final = (
 @dataclass(frozen=True, slots=True)
 class RetrievalRequest:
     tenant_id: str
-    allowed_classifications: frozenset[Classification]
+    scope: VisibilityScope  # minted by PolicyEngine.scope_for; the only visibility rule a leg sees
     question: str  # already PII-redacted by the caller
     top_k: int
     config: RetrievalConfig
     capture: bool = False  # eval only: record ordered chunk ids per stage
     strict: bool = False  # eval only: an optional-leg failure raises instead of degrading
+
+    def __post_init__(self) -> None:
+        if self.scope.tenant_id != self.tenant_id:
+            raise ValueError("the visibility scope belongs to another tenant")
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +131,7 @@ class QueryProcessor(Protocol):
 
 
 class CandidateGenerator(Protocol):
-    # MUST filter tenant + classification + (model, dim) [+ analyzer_version] INSIDE the query.
+    # MUST filter tenant + visibility scope + (model, dim) [+ analyzer_version] INSIDE the query.
     name: LegName
 
     async def generate(

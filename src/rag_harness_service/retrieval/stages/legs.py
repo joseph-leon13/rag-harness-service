@@ -1,4 +1,4 @@
-"""Candidate legs. Each runs one repository search, which filters tenant, document classification
+"""Candidate legs. Each runs one repository search, which filters tenant, the visibility scope
 and embedding identity (and the analyzer stamp) INSIDE the query, and turns hits into Candidates.
 `dense_score` is the cosine to the query for every leg: confidence never comes from a native
 lexical or fused number."""
@@ -47,7 +47,7 @@ class DenseLeg:
             request.tenant_id,
             query.embedding,
             embedding_model=query.embedding_model,
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
             top_k=limit,
         )
         return candidates_from_hits(self.name, hits)
@@ -70,7 +70,7 @@ class LexicalLeg:
             analyzer_version=query.analyzer_version,
             embedding_model=query.embedding_model,
             query_embedding=query.embedding,
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
             top_k=limit,
             params=Bm25Params(k1=request.config.bm25_k1, b=request.config.bm25_b),
         )
@@ -94,7 +94,7 @@ class IdentifierLeg:
             analyzer_version=query.analyzer_version,
             embedding_model=query.embedding_model,
             query_embedding=query.embedding,
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
             top_k=limit,
         )
         return candidates_from_hits(self.name, hits)

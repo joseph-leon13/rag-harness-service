@@ -26,6 +26,7 @@ from rag_harness_service.models.domain import (
     JobStatus,
     TraceRecord,
 )
+from tests.authzhelpers import scope_allowing
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BAD = "bad\x00text"
@@ -179,19 +180,19 @@ CASES: list[tuple[str, Call]] = [
     (
         "vectors.search.model",
         lambda r: r.vectors.search(
-            "t1", (1.0, 0.0), embedding_model=BAD, allowed_classifications=ALL, top_k=3
+            "t1", (1.0, 0.0), embedding_model=BAD, scope=scope_allowing("t1", ALL), top_k=3
         ),
     ),
     (
         "vectors.search.tenant",
         lambda r: r.vectors.search(
-            BAD, (1.0, 0.0), embedding_model="m1", allowed_classifications=ALL, top_k=3
+            BAD, (1.0, 0.0), embedding_model="m1", scope=scope_allowing("t1", ALL), top_k=3
         ),
     ),
     (
         "vectors.count_stale.model",
         lambda r: r.vectors.count_stale_embeddings(
-            "t1", embedding_model=BAD, embedding_dim=2, allowed_classifications=ALL
+            "t1", embedding_model=BAD, embedding_dim=2, scope=scope_allowing("t1", ALL)
         ),
     ),
     ("vectors.count.tenant", lambda r: r.vectors.count(BAD)),
@@ -390,7 +391,7 @@ async def test_other_control_characters_and_a_literal_backslash_u0000_still_roun
     await repos.jobs.update("t1", "j1", status=JobStatus.FAILED, error=awkward)
 
     hits = await repos.vectors.search(
-        "t1", (1.0, 0.0), embedding_model="m1", allowed_classifications=ALL, top_k=1
+        "t1", (1.0, 0.0), embedding_model="m1", scope=scope_allowing("t1", ALL), top_k=1
     )
     assert hits[0].chunk.text == awkward and dict(hits[0].chunk.metadata) == {awkward: awkward}
     assert (await repos.vectors.get_document("t1", "d1")).source_name == awkward

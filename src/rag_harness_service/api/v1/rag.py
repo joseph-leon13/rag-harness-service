@@ -6,16 +6,17 @@ from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import StreamingResponse
 
 from rag_harness_service.api.deps import (
-    CurrentIdentity,
     get_identity,
     get_ingestion,
     get_rag,
     get_settings_dep,
+    require_action,
 )
 from rag_harness_service.api.sse import SSE_HEADERS, SSE_MEDIA_TYPE, encode_stream
+from rag_harness_service.authz.actions import Action
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import PayloadTooLargeError
-from rag_harness_service.core.security.identity import Classification
+from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.core.text import StorableText
 from rag_harness_service.schemas.rag import (
     CheckpointListResponse,
@@ -37,15 +38,25 @@ Ingestion = Annotated[IngestionService, Depends(get_ingestion)]
 AppSettings = Annotated[Settings, Depends(get_settings_dep)]
 
 
+def _may(action: Action):
+    return Depends(require_action(action))
+
+
+Querier = Annotated[Identity, _may(Action.RAG_QUERY)]
+Resumer = Annotated[Identity, _may(Action.RAG_RESUME)]
+Rewinder = Annotated[Identity, _may(Action.RAG_REWIND)]
+CheckpointReader = Annotated[Identity, _may(Action.RAG_CHECKPOINTS)]
+Ingester = Annotated[Identity, _may(Action.INGEST_SUBMIT)]
+IngestStatusReader = Annotated[Identity, _may(Action.INGEST_STATUS)]
+
+
 @router.post("/query")
-async def query(body: QueryRequest, identity: CurrentIdentity, rag: Rag) -> QueryResponse:
+async def query(body: QueryRequest, identity: Querier, rag: Rag) -> QueryResponse:
     return await rag.query(identity, body)
 
 
 @router.post("/query/stream")
-async def query_stream(
-    body: QueryRequest, identity: CurrentIdentity, rag: Rag
-) -> StreamingResponse:
+async def query_stream(body: QueryRequest, identity: Querier, rag: Rag) -> StreamingResponse:
     # Open (and so validate) BEFORE building the response: once a StreamingResponse starts, the
     # status line is already 200 and a validation failure could only be an in-band event.
     stream = await rag.open_stream(identity, body)
@@ -56,28 +67,28 @@ async def query_stream(
 
 @router.post("/threads/{thread_id}/resume")
 async def resume(
-    thread_id: StorableText, body: ResumeRequest, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, body: ResumeRequest, identity: Resumer, rag: Rag
 ) -> QueryResponse:
     return await rag.resume(identity, thread_id, body)
 
 
 @router.post("/threads/{thread_id}/rewind")
 async def rewind(
-    thread_id: StorableText, body: RewindRequest, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, body: RewindRequest, identity: Rewinder, rag: Rag
 ) -> QueryResponse:
     return await rag.rewind(identity, thread_id, body)
 
 
 @router.get("/threads/{thread_id}/checkpoints")
 async def list_checkpoints(
-    thread_id: StorableText, identity: CurrentIdentity, rag: Rag
+    thread_id: StorableText, identity: CheckpointReader, rag: Rag
 ) -> CheckpointListResponse:
     return await rag.list_checkpoints(identity, thread_id)
 
 
 @router.post("/ingest", status_code=202)
 async def ingest(
-    identity: CurrentIdentity,
+    identity: Ingester,
     ingestion: Ingestion,
     settings: AppSettings,
     file: Annotated[UploadFile, File()],
@@ -102,7 +113,7 @@ async def ingest(
 
 @router.get("/ingest/{job_id}")
 async def get_ingest_job(
-    job_id: StorableText, identity: CurrentIdentity, ingestion: Ingestion
+    job_id: StorableText, identity: IngestStatusReader, ingestion: Ingestion
 ) -> IngestJobResponse:
     job = await ingestion.get_job(identity, job_id)
     return IngestJobResponse(

@@ -28,7 +28,7 @@ from tests.fakes import ScriptedChatModel, auth_header, cite_retrieved_responder
 from tests.pgtest import PgUrls
 
 API = "/api/v1"
-ADMIN = {"roles": ["admin"]}
+ADMIN = {"roles": ["admin", "platform_admin"]}  # the flag route needs the platform role
 NUL = "\x00"
 BAD = "bad\x00text"
 

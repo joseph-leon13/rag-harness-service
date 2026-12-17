@@ -26,6 +26,7 @@ from tests.api.apihelpers import (
     parse_sse,
 )
 from tests.api.conftest import RigFactory
+from tests.authzhelpers import scope_allowing
 from tests.fakes import auth_header
 from tests.gatewaymock import (
     DEFAULT_ALIASES,
@@ -105,7 +106,7 @@ async def test_a1_ingest_job_then_query_carry_their_trace_ids_and_store_under_th
     # vectors are stored under the alias identity (nothing else), at the Gateway's width
     vectors = rig.container.vectors
     probe = gateway._embedder._vec(HIGH_CONFIDENCE_QUESTION)
-    kwargs = {"allowed_classifications": frozenset(Classification), "top_k": 5}
+    kwargs = {"scope": scope_allowing("tenant-a", frozenset(Classification)), "top_k": 5}
     assert await vectors.search("tenant-a", probe, embedding_model="embed", **kwargs)
     assert not await vectors.search("tenant-a", probe, embedding_model="embed-other", **kwargs)
 

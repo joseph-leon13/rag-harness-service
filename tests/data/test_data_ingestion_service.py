@@ -26,6 +26,7 @@ from rag_harness_service.repositories.memory import (
 )
 from rag_harness_service.services import ingestion as ingestion_module
 from rag_harness_service.services.ingestion import IngestionService, content_doc_id
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -218,7 +219,7 @@ async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata()
         "tenant-a",
         embedder.embed_query("Needle sentence about llamas"),
         embedding_model="embed",
-        allowed_classifications=ALLOWED,
+        scope=scope_allowing("tenant-a", ALLOWED),
         top_k=1,
     )
     chunk = hits[0].chunk
@@ -452,7 +453,7 @@ async def _texts(vectors, tenant="tenant-a"):
         tenant,
         HashingEmbeddings().embed_query("fox"),
         embedding_model="embed",
-        allowed_classifications=frozenset(Classification),
+        scope=scope_allowing(tenant, frozenset(Classification)),
         top_k=100,
     )
     return {hit.chunk.text for hit in hits}, {hit.chunk.classification for hit in hits}

@@ -5,6 +5,7 @@ import pytest
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ChunkRecord
 from rag_harness_service.repositories.memory import InMemoryVectorRepository
+from tests.authzhelpers import scope_allowing
 
 ALL = frozenset(Classification)
 MODEL = "m1"
@@ -36,7 +37,7 @@ async def upsert(repo, tenant, doc, chunks, **kwargs):
 
 async def search(repo, tenant="t1", query=(1.0, 0.0), allowed=ALL, top_k=10, model=MODEL):
     return await repo.search(
-        tenant, query, embedding_model=model, allowed_classifications=allowed, top_k=top_k
+        tenant, query, embedding_model=model, scope=scope_allowing(tenant, allowed), top_k=top_k
     )
 
 
@@ -105,11 +106,11 @@ async def test_unreadable_classification_never_displaces_allowed_chunk():
     assert [h.chunk.doc_id for h in hits] == ["open"]
 
 
-async def test_empty_allowed_set_and_unknown_tenant_return_nothing():
+async def test_an_unreadable_document_and_an_unknown_tenant_return_nothing():
     repo = InMemoryVectorRepository()
-    await upsert(repo, "t1", "a", [chunk("t1", "a", 0, (1.0, 0.0))])
+    await upsert(repo, "t1", "a", [chunk("t1", "a", 0, (1.0, 0.0), Classification.RESTRICTED)])
 
-    assert await search(repo, allowed=frozenset()) == []
+    assert await search(repo, allowed=frozenset({Classification.PUBLIC})) == []
     assert await search(repo, tenant="nobody") == []
 
 

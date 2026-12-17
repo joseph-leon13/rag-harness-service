@@ -60,6 +60,9 @@ async def build_document_index(
     batch_size: int,
     concurrency: int,
     breaker: CircuitBreaker | None = None,
+    department: str | None = None,
+    region: str | None = None,
+    tags: frozenset[str] = frozenset(),
 ) -> tuple[list[ChunkRecord], list[ParentBlock], str]:
     """text -> (chunk records, parent blocks, chunker version). Chunk ids are
     `<doc_id>#<index:05d>`. With an analyzer every record carries its terms, term_count,
@@ -101,6 +104,9 @@ async def build_document_index(
             },
             embedding_model=embedding_model,
             parent_id=draft.parent_id,
+            department=department,
+            region=region,
+            tags=tags,
             **(lexical[index] if lexical is not None else {}),
         )
         for index, (draft, vector) in enumerate(zip(plan.chunks, vectors_out, strict=True))
@@ -126,12 +132,16 @@ async def index_document(
     breaker: CircuitBreaker | None = None,
     guard: DocumentGuard | None = None,
     chunk: Splitter = chunk_text,
+    department: str | None = None,
+    region: str | None = None,
+    tags: frozenset[str] = frozenset(),
 ) -> int:
     """Chunk `text`, embed the chunks and replace the document; returns the chunk count.
 
     With a `profile` the document is chunked by the profile's chunker, ALWAYS carries lexical data
     (terms, identifiers, the analyzer version) whatever the retrieval settings say, and is stamped
     with the chunker version. Without one it is the legacy path: no lexical data, no stamps.
+    `department`, `region` and `tags` are the document's attributes (every chunk carries them).
     Raises what `build_document_index` raises, and whatever `guard` raises. `chunk` is the
     recursive splitter (the ingestion service passes its own module's, so a test can observe it).
     """
@@ -151,6 +161,9 @@ async def index_document(
         batch_size=settings.embed_batch_size,
         concurrency=settings.embed_concurrency,
         breaker=breaker,
+        department=department,
+        region=region,
+        tags=tags,
     )
     return await vectors.upsert_document(
         tenant_id,

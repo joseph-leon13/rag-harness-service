@@ -384,6 +384,11 @@ Identity comes only from a verified bearer JWT (HS256 in development; the `Ident
 interface leaves room for OIDC/JWKS). The service never reads tenant or clearance from request
 headers; those come from the token claims: `sub` (user), `tenant_id`, `clearance` (the maximum
 classification: `public < internal < confidential < restricted`), `roles` (list) and `exp`.
+Optional attribute claims: `department` and `region` (a string or a list of strings) and `tags`
+(a list). Each value must match `^[a-z0-9][a-z0-9._-]{0,63}$`, at most 32 per claim; anything
+malformed is `401`. They are carried on the identity but not yet used for visibility on the
+Postgres backend (a document that carries attributes is refused there until the storage change
+lands).
 A missing or invalid token is `401` with `WWW-Authenticate: Bearer`.
 
 Mint a development token (refuses outside `ENVIRONMENT=development`; reads `JWT_SECRET` from the
@@ -401,11 +406,21 @@ curl -s -X POST localhost:8000/api/v1/rag/query -H "Authorization: Bearer $TOKEN
   -H 'Content-Type: application/json' -d '{"question": "What is the retention policy?"}'
 ```
 
-The `admin` role (configurable with `ADMIN_ROLE`) is required for `PUT /flags/{name}`,
-`POST /evals/run`, and the eval-candidate review routes (`GET /feedback/candidates`,
-`POST /feedback/candidates/{id}/review`), which stay within the admin's own tenant. An admin may
-also replace, delete or reclassify documents owned by someone else, but never beyond their own
-clearance.
+Roles gate actions; they never change which documents a caller may read (that is clearance).
+Every operation needs one action, granted by the roles in the token (policy `AUTHZ_POLICY`,
+built-in `builtin:default`):
+
+| Role | May |
+| --- | --- |
+| `reader` | Query, stream, resume, rewind, list checkpoints, read documents, submit feedback, read flags. |
+| `editor` | Everything `reader` can, plus ingest, job status, and reclassify or delete documents (ownership still applies). |
+| `auditor` | Everything `reader` can, plus listing the review queue (read-only governance). Known gap: the review service still requires the admin claim, so an auditor's `GET /feedback/candidates` is still refused with `403` until that check moves to the policy. |
+| `admin` (the claim name is `ADMIN_ROLE`) | Everything `editor` can, plus `POST /evals/run`, the review routes (`GET /feedback/candidates`, `POST /feedback/candidates/{id}/review`), and replacing, deleting or reclassifying other users' documents, never beyond the admin's own clearance. All within the admin's own tenant. |
+| `platform_admin` | Operator role: read and toggle feature flags (`PUT /flags/{name}`) and nothing else. |
+
+A token with no recognised role is treated as `editor` (the behaviour before roles existed). A
+refused action is `403` with code `FORBIDDEN` and message `action not permitted`. Tenant admins
+can no longer toggle flags.
 
 ## API
 
@@ -430,11 +445,11 @@ failures are a `500` with no stack trace.
 | `PATCH /rag/documents/{doc_id}` | Reclassify. Owner or admin; lowering needs admin. Clearance still applies. |
 | `DELETE /rag/documents/{doc_id}` | Delete (`204`). Owner or admin. |
 | `POST /feedback` | Rate an answer; a corrected answer becomes a `pending_review` candidate. |
-| `GET /feedback/candidates` | Admin. Pending eval candidates in the admin's tenant that they may read. |
+| `GET /feedback/candidates` | Admin (an auditor is meant to be allowed; see roles). Pending eval candidates in the admin's tenant that they may read. |
 | `POST /feedback/candidates/{id}/review` | Admin. Approve (adds an eval example) or reject; once only. |
 | `POST /evals/run` | Admin. Retrieval metrics and an optional LLM judge. |
-| `GET /flags` | Current feature flags. |
-| `PUT /flags/{name}` | Admin. Toggle an allowlisted flag. |
+| `GET /flags` | Current feature flags (needs `flags.read`: any role, including `platform_admin`). |
+| `PUT /flags/{name}` | `platform_admin` only. Toggle an allowlisted flag. |
 
 Threads are bound to the (tenant, user) pair: the internal key is
 `tenant:sha256(user_id)[:16]:thread_id`. Another tenant's thread, or another user's thread in the
@@ -458,7 +473,8 @@ at least 32 characters.
 | `JWT_SECRET` | none | HS256 signing secret. Unset in development means every token is rejected. |
 | `JWT_AUDIENCE` / `JWT_ISSUER` | none | Checked when set. |
 | `JWT_LEEWAY_SECONDS` | `30` | Clock-skew allowance (0-300). |
-| `ADMIN_ROLE` | `admin` | Role name required for admin endpoints. |
+| `ADMIN_ROLE` | `admin` | Token role claim that grants the policy's `admin` role. |
+| `AUTHZ_POLICY` | `builtin:default` | Authorization policy: a built-in name or a path to a policy YAML (roles, their actions, visibility rules). An invalid policy stops startup. |
 | `GATEWAY_BASE_URL` | none | OpenAI-compatible base of the Gateway, e.g. `http://gateway:4000/v1` (set with `GATEWAY_API_KEY`; plain http only for loopback or a single-label host name). Required to start the service. |
 | `GATEWAY_API_KEY` | none | Scoped virtual key (env or the `gateway_api_key` secret file). |
 | removed names | refused | `AWS_PARTITION`, `GATEWAY_BACKEND`, `BEDROCK_ENDPOINT_URL`, `BEDROCK_USE_FIPS`, `LITELLM_BASE_URL`/`LITELLM_API_KEY`, `MODEL_CATALOG_*` and `ENABLE_REDUCTO`/`REDUCTO_API_KEY` stop startup when set and non-empty, so a stale `.env` cannot look as if it still works. The FIPS and partition ones point at [ADR 0003](docs/adr/0003-fips-and-govcloud-not-configured-here.md). `AWS_REGION` is ignored. |
@@ -755,11 +771,10 @@ Persistence and platform:
   it is planned for when a job-status reader needs them.
 - Checkpointed text is not scrubbed when a document is deleted or reclassified (the
   checkpointer's blob format is library-internal).
-- Feature flags are durable and shared across replicas but remain global, not per tenant, and
-  there is no separate platform-admin role.
+- Feature flags are durable and shared across replicas but remain process-wide, not per tenant;
+  toggling is now operator-only (`platform_admin`).
 - The eval dataset is written (with a human review step) but no eval run reads it yet.
-- Episodic memory is recorded but not injected into prompts. The
-  tools registry (per-tool required clearance) exists but is not wired into the graph.
+- Episodic memory is recorded but not injected into prompts.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
 - No FIPS or GovCloud claim is made for any traffic or container ([ADR 0003](docs/adr/0003-fips-and-govcloud-not-configured-here.md)).
 
@@ -781,7 +796,6 @@ Authorization gaps (known, not fixed):
   user with high clearance can also occupy a `doc_id` so lower-clearance users cannot use it.
 - Checkpointed text survives a document delete, reclassification or clearance downgrade, and
   rewinding restores messages that compaction removed from the head state.
-- Any admin-role token can toggle global flags for EVERY tenant.
 - Card redaction is a heuristic. It redacts any run of adjacent digit groups (13 to 19 digits)
   that passes the Luhn check, taking the union of overlapping candidates, so it can over-redact
   long lists of short numbers by chance and it cannot catch obfuscated or spelled-out numbers.

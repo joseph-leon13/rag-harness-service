@@ -23,6 +23,7 @@ from rag_harness_service.models.domain import (
     ParentBlock,
 )
 from rag_harness_service.repositories.base import Bm25Params
+from tests.authzhelpers import scope_allowing
 
 ALL = frozenset(Classification)
 LOW = frozenset({Classification.PUBLIC, Classification.INTERNAL})
@@ -188,7 +189,7 @@ async def test_a_refused_replacement_keeps_the_old_document_untouched(repos):
 
     info = await repo.get_document("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-old")
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=ALL) == {
+    assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {
         ("doc", "p1"): "old parent"
     }
 
@@ -230,7 +231,7 @@ async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parent
     info = await repo.get_document("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-one")
     assert info.classification is Classification.CONFIDENTIAL
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=ALL) == {
+    assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {
         ("doc", "p1"): "parent text"
     }
 
@@ -244,7 +245,9 @@ async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parent
     info = await repo.get_document("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == ("a1-newer", "c1-two")
     # the replacement carried no parent blocks: the old ones are gone with the old chunks
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=ALL) == {}
+    assert (
+        await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {}
+    )
 
 
 # --------------------------------------------------------------------------- search hits
@@ -269,7 +272,7 @@ async def test_search_hits_never_carry_postings_but_keep_the_stamp_and_parent(re
     )
 
     (hit,) = await repo.search(
-        "t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5
+        "t1", (1.0, 0.0), embedding_model=MODEL, scope=scope_allowing("t1", ALL), top_k=5
     )
 
     assert hit.chunk.terms == {} and hit.chunk.identifiers == ()
@@ -282,8 +285,12 @@ async def test_the_stored_terms_survive_a_search(repos):
     repo = repos.vectors
     await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0, terms={"alpha": 2, "beta": 1})])
 
-    await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
-    await repo.search("t1", (1.0, 0.0), embedding_model=MODEL, allowed_classifications=ALL, top_k=5)
+    await repo.search(
+        "t1", (1.0, 0.0), embedding_model=MODEL, scope=scope_allowing("t1", ALL), top_k=5
+    )
+    await repo.search(
+        "t1", (1.0, 0.0), embedding_model=MODEL, scope=scope_allowing("t1", ALL), top_k=5
+    )
 
     (hit,) = await repo.search_lexical(
         "t1",
@@ -291,7 +298,7 @@ async def test_the_stored_terms_survive_a_search(repos):
         analyzer_version=AV,
         embedding_model=MODEL,
         query_embedding=(1.0, 0.0),
-        allowed_classifications=ALL,
+        scope=scope_allowing("t1", ALL),
         top_k=5,
         params=Bm25Params(k1=1.2, b=0.75),
     )
@@ -321,7 +328,7 @@ async def test_get_parent_blocks_returns_only_readable_known_keys(repos):
     found = await repo.get_parent_blocks(
         "t1",
         [("open", "p1"), ("secret", "p1"), ("open", "nope"), ("ghost", "p1")],
-        allowed_classifications=LOW,
+        scope=scope_allowing("t1", LOW),
     )
 
     # an unreadable document, an unknown parent and an unknown document look the same: absent
@@ -338,7 +345,9 @@ async def test_get_parent_blocks_is_tenant_scoped(repos):
         parents=[ParentBlock("p1", "tenant one")],
     )
 
-    assert await repo.get_parent_blocks("t2", [("doc", "p1")], allowed_classifications=ALL) == {}
+    assert (
+        await repo.get_parent_blocks("t2", [("doc", "p1")], scope=scope_allowing("t2", ALL)) == {}
+    )
 
 
 async def test_delete_removes_the_parent_blocks(repos):
@@ -353,7 +362,9 @@ async def test_delete_removes_the_parent_blocks(repos):
 
     await repo.delete_document("t1", "doc")
 
-    assert await repo.get_parent_blocks("t1", [("doc", "p1")], allowed_classifications=ALL) == {}
+    assert (
+        await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {}
+    )
 
 
 # ---------------------------------------------------------------------- stale analyzer count
@@ -377,10 +388,10 @@ async def test_count_stale_analyzer_counts_readable_searchable_chunks_with_anoth
     )
     await upsert(repo, "t2", "foreign", [chunk("t2", "foreign", 0, analyzer="a1-old")])
 
-    count = await repo.count_stale_analyzer("t1", allowed_classifications=LOW, **kw)
+    count = await repo.count_stale_analyzer("t1", scope=scope_allowing("t1", LOW), **kw)
 
     assert count == 3 + 1  # 'old' (3) plus the NULL-stamped chunk; hidden/other-model/foreign: 0
-    assert await repo.count_stale_analyzer("t1", allowed_classifications=ALL, **kw) == 5
+    assert await repo.count_stale_analyzer("t1", scope=scope_allowing("t1", ALL), **kw) == 5
 
 
 async def test_count_stale_analyzer_is_zero_when_everything_matches(repos):
@@ -393,7 +404,7 @@ async def test_count_stale_analyzer_is_zero_when_everything_matches(repos):
             analyzer_version=AV,
             embedding_model=MODEL,
             embedding_dim=2,
-            allowed_classifications=ALL,
+            scope=scope_allowing("t1", ALL),
         )
         == 0
     )

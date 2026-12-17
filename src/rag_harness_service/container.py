@@ -17,6 +17,8 @@ from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
 
 from rag_harness_service.api.errors import install_exception_handlers
 from rag_harness_service.api.v1.router import api_router
+from rag_harness_service.authz.engine import PolicyEngine
+from rag_harness_service.authz.loader import load_policy
 from rag_harness_service.core.config import (
     CheckpointerKind,
     Environment,
@@ -75,6 +77,7 @@ class Container:
     identity_provider: IdentityProvider
     models: ModelProvider
     flags: FeatureFlags
+    policy: PolicyEngine  # the one authorization policy: visibility scopes and action checks
     breakers: BreakerRegistry
     vectors: VectorRepository
     jobs: JobRepository
@@ -134,6 +137,8 @@ def build_container(
         chunk_overlap=settings.chunk_overlap,
     )
     check_retrieval_profile(settings, profile)
+    # Fails closed like the profile: an invalid policy stops startup.
+    policy = PolicyEngine(load_policy(settings.authz_policy, admin_role=settings.admin_role))
     repos = build_repositories(settings)
     vectors, jobs, traces = repos.vectors, repos.jobs, repos.traces
     eval_dataset, feedback = repos.eval_dataset, repos.feedback
@@ -151,6 +156,7 @@ def build_container(
         identity_provider=identity_provider or build_identity_provider(settings),
         models=models,
         flags=FeatureFlags(repos.flag_store, default_flag_values(settings)),
+        policy=policy,
         breakers=breakers,
         vectors=vectors,
         jobs=jobs,
@@ -165,6 +171,7 @@ def build_container(
             models=models,
             breakers=breakers,
             skills=FileSkillLoader(),
+            policy=policy,
             profile=profile,
         ),
         ingestion=ingestion,

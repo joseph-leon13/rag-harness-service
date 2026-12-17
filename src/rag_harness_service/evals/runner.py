@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Final, Literal
 from uuid import uuid4
 
+from rag_harness_service.authz.engine import PolicyEngine
+from rag_harness_service.authz.loader import load_policy
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import IngestionError
 from rag_harness_service.core.resilience import BreakerRegistry
@@ -548,6 +550,9 @@ async def execute_run(
                     reset_timeout_s=settings.breaker_reset_seconds,
                 ),
                 skills=FileSkillLoader(),
+                policy=PolicyEngine(
+                    load_policy(settings.authz_policy, admin_role=settings.admin_role)
+                ),
                 profile=profile,
             )
             answer_path = (

@@ -61,7 +61,7 @@ class Assembler:
         parents = await self._vectors.get_parent_blocks(
             request.tenant_id,
             sorted(set(wanted)),
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
         )
         rows: list[tuple[Candidate, str]] = []
         emitted: set[tuple[str, str]] = set()

@@ -16,6 +16,7 @@ from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.core.text import UnstorableTextError
 from rag_harness_service.models.domain import IdentifierOccurrence, LexicalTerm
 from rag_harness_service.repositories.base import Bm25Params
+from tests.authzhelpers import scope_allowing
 from tests.lexicalhelpers import (
     DIM,
     MODEL,
@@ -62,7 +63,7 @@ async def lexical(repo, terms, *, tenant="t1", allowed=LOW, top_k=1000, params=P
         analyzer_version=kw.pop("analyzer_version", analyzer().version),
         embedding_model=kw.pop("model", MODEL),
         query_embedding=kw.pop("query", QUERY),
-        allowed_classifications=allowed,
+        scope=scope_allowing(tenant, allowed),
         top_k=top_k,
         params=params,
     )
@@ -75,7 +76,7 @@ async def identifiers(repo, values, *, tenant="t1", allowed=LOW, top_k=1000, **k
         analyzer_version=kw.pop("analyzer_version", analyzer().version),
         embedding_model=kw.pop("model", MODEL),
         query_embedding=kw.pop("query", QUERY),
-        allowed_classifications=allowed,
+        scope=scope_allowing(tenant, allowed),
         top_k=top_k,
     )
 
@@ -350,7 +351,7 @@ async def test_an_analyzer_version_mismatch_returns_nothing_and_is_counted_stale
         analyzer_version=analyzer().version,
         embedding_model=MODEL,
         embedding_dim=DIM,
-        allowed_classifications=LOW,
+        scope=scope_allowing("t1", LOW),
     )
     assert stale == 3
     assert [

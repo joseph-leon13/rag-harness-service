@@ -10,6 +10,7 @@ import pytest
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ChunkRecord, DocumentInfo
 from rag_harness_service.repositories.memory import InMemoryVectorRepository
+from tests.authzhelpers import scope_allowing
 
 ALL = frozenset(Classification)
 PUBLIC_ONLY = frozenset({Classification.PUBLIC})
@@ -43,7 +44,7 @@ async def put(repo, chunks, tenant="t1", doc="d", owner="alice", source="a.txt",
 
 async def search(repo, tenant="t1", query=(1.0, 0.0), model="m1", allowed=ALL, top_k=10):
     return await repo.search(
-        tenant, query, embedding_model=model, allowed_classifications=allowed, top_k=top_k
+        tenant, query, embedding_model=model, scope=scope_allowing(tenant, allowed), top_k=top_k
     )
 
 
@@ -358,7 +359,7 @@ async def test_count_stale_counts_other_model_or_dimension_in_readable_documents
     await put(repo, [chunk(doc="otherdim", embedding=(1.0, 0.0, 0.0))], doc="otherdim")
 
     stale = await repo.count_stale_embeddings(
-        "t1", embedding_model="m1", embedding_dim=2, allowed_classifications=ALL
+        "t1", embedding_model="m1", embedding_dim=2, scope=scope_allowing("t1", ALL)
     )
 
     assert stale == 4
@@ -371,10 +372,10 @@ async def test_count_stale_ignores_unreadable_documents_and_other_tenants():
     await put(repo, [chunk(tenant="t2", doc="x", model="old")], tenant="t2", doc="x")
 
     readable = await repo.count_stale_embeddings(
-        "t1", embedding_model="m1", embedding_dim=2, allowed_classifications=PUBLIC_ONLY
+        "t1", embedding_model="m1", embedding_dim=2, scope=scope_allowing("t1", PUBLIC_ONLY)
     )
     everything = await repo.count_stale_embeddings(
-        "t1", embedding_model="m1", embedding_dim=2, allowed_classifications=ALL
+        "t1", embedding_model="m1", embedding_dim=2, scope=scope_allowing("t1", ALL)
     )
 
     assert (readable, everything) == (0, 1)
@@ -386,7 +387,7 @@ async def test_count_stale_is_zero_when_everything_matches_or_the_tenant_is_empt
     await put(repo, [chunk()])
 
     stale = await repo.count_stale_embeddings(
-        tenant, embedding_model="m1", embedding_dim=2, allowed_classifications=ALL
+        tenant, embedding_model="m1", embedding_dim=2, scope=scope_allowing(tenant, ALL)
     )
 
     assert stale == 0

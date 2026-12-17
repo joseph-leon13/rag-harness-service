@@ -14,6 +14,7 @@ from rag_harness_service.repositories.postgres.uploads import PostgresBlobStore
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from rag_harness_service.retrieval.lexical.analyzer import ProfileAnalyzer
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 from tests.pgtest import PgUrls
 
@@ -67,7 +68,7 @@ async def test_a_profile_ingest_stores_searchable_table_chunks_parents_and_stamp
             analyzer_version=profile.analyzer_version,
             embedding_model=model,
             query_embedding=HashingEmbeddings().embed_query(text),
-            allowed_classifications=ALL,
+            scope=scope_allowing("svc", ALL),
             top_k=10,
             params=Bm25Params(k1=1.2, b=0.75),
         )
@@ -94,14 +95,14 @@ async def test_a_profile_ingest_stores_searchable_table_chunks_parents_and_stamp
         analyzer_version=profile.analyzer_version,
         embedding_model=model,
         query_embedding=HashingEmbeddings().embed_query("E1333"),
-        allowed_classifications=ALL,
+        scope=scope_allowing("svc", ALL),
         top_k=5,
     )
     assert [hit.chunk.doc_id for hit in by_identifier] == ["csv1"]
     assert "E1333" in by_identifier[0].chunk.text
 
     parents = await vectors.get_parent_blocks(
-        "svc", [("md1", parent_id)], allowed_classifications=ALL
+        "svc", [("md1", parent_id)], scope=scope_allowing("svc", ALL)
     )
     assert "G-12-03" in parents[("md1", parent_id)]  # the whole table, not the one row
 

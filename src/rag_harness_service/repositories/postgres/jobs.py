@@ -16,6 +16,7 @@ from rag_harness_service.core.exceptions import IngestCapacityError, JobNotFound
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import IngestJob, JobStatus
 from rag_harness_service.repositories.base import JobRepository
+from rag_harness_service.repositories.postgres.legacy_scope import refuse_attributes
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -48,6 +49,7 @@ class PostgresJobRepository(JobRepository):
         self._db = db
 
     async def create(self, job: IngestJob, *, max_active_per_tenant: int | None = None) -> None:
+        refuse_attributes("ingest job", job.department, job.region, job.tags)
         try:
             async with self._db.tenant_tx(job.tenant_id) as cur:
                 # Serializes this tenant's creates: the count below then sees every committed

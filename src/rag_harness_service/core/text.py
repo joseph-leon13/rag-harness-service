@@ -11,7 +11,10 @@ turn into a 500. The rule has four layers, all defined here:
    repository subclass scans its arguments and raises `UnstorableTextError` (a ValueError) before
    touching storage, identically on both backends. A caller that forgets layers 1 and 2 cannot
    reintroduce the bug on one backend only.
-4. The API maps `UnstorableTextError` to a 422 as a last-resort backstop.
+4. The same wrapper is the runtime half of the visibility chokepoint: a repository method that
+   takes a `scope` argument refuses anything that is not a `VisibilityScope` (TypeError) and a
+   scope minted for another tenant than the `tenant_id` argument (ValueError), on every backend.
+5. The API maps `UnstorableTextError` to a 422 as a last-resort backstop.
 """
 
 import dataclasses
@@ -90,6 +93,24 @@ def find_nul(value: object, path: str = "value") -> str | None:
     return None
 
 
+def _check_scope(owner: str, method: str, arguments: Mapping[str, Any]) -> None:
+    """A `scope` argument must be a VisibilityScope for the `tenant_id` the call addresses."""
+    if "scope" not in arguments:
+        return
+    # imported here: authz.* imports core.security.identity, which imports this module
+    from rag_harness_service.authz.scope import VisibilityScope
+
+    scope = arguments["scope"]
+    if not isinstance(scope, VisibilityScope):
+        raise TypeError(
+            f"{owner}.{method}: scope must be a VisibilityScope minted by the policy engine, "
+            f"got {type(scope).__name__}"
+        )
+    tenant_id = arguments.get("tenant_id")
+    if tenant_id is not None and scope.tenant_id != tenant_id:
+        raise ValueError(f"{owner}.{method}: the visibility scope belongs to another tenant")
+
+
 def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
     signature = inspect.signature(method)
 
@@ -103,6 +124,7 @@ def _guarded(method: Callable[..., Any]) -> Callable[..., Any]:
                     f"{type(self).__name__}.{method.__name__}: argument {where} contains the NUL "
                     "character (U+0000), which cannot be stored"
                 )
+        _check_scope(type(self).__name__, method.__name__, bound.arguments)
         return await method(self, *args, **kwargs)
 
     setattr(wrapper, GUARDED_MARKER, True)

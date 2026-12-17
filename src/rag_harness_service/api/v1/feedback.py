@@ -1,16 +1,17 @@
-"""Feedback endpoints: submission (any user) and admin review of correction candidates."""
+"""Feedback endpoints: submission (any user) and role-gated review of correction candidates."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
 
 from rag_harness_service.api.deps import (
-    AdminIdentity,
-    CurrentIdentity,
     get_feedback_service,
     get_identity,
     get_review_service,
+    require_action,
 )
+from rag_harness_service.authz.actions import Action
+from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.core.text import StorableText
 from rag_harness_service.schemas.feedback import (
     CandidateItem,
@@ -24,11 +25,15 @@ from rag_harness_service.services.feedback import CandidateReviewService, Feedba
 
 router = APIRouter(tags=["feedback"], dependencies=[Depends(get_identity)])
 
+Submitter = Annotated[Identity, Depends(require_action(Action.FEEDBACK_SUBMIT))]
+ReviewLister = Annotated[Identity, Depends(require_action(Action.FEEDBACK_REVIEW_LIST))]
+ReviewDecider = Annotated[Identity, Depends(require_action(Action.FEEDBACK_REVIEW_DECIDE))]
+
 
 @router.post("/feedback", status_code=201)
 async def submit_feedback(
     body: FeedbackRequest,
-    identity: CurrentIdentity,
+    identity: Submitter,
     service: Annotated[FeedbackService, Depends(get_feedback_service)],
 ) -> FeedbackResponse:
     return await service.submit(identity, body)
@@ -36,7 +41,7 @@ async def submit_feedback(
 
 @router.get("/feedback/candidates")
 async def list_candidates(
-    reviewer: AdminIdentity,
+    reviewer: ReviewLister,
     service: Annotated[CandidateReviewService, Depends(get_review_service)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> CandidatesResponse:
@@ -62,7 +67,7 @@ async def list_candidates(
 async def review_candidate(
     feedback_id: Annotated[StorableText, Path(min_length=1, max_length=64)],
     body: ReviewRequest,
-    reviewer: AdminIdentity,
+    reviewer: ReviewDecider,
     service: Annotated[CandidateReviewService, Depends(get_review_service)],
 ) -> ReviewResponse:
     record, example_id = await service.review(

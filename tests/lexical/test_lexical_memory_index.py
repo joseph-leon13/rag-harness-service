@@ -8,6 +8,7 @@ import pytest
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.repositories.base import Bm25Params
 from rag_harness_service.repositories.memory import InMemoryVectorRepository
+from tests.authzhelpers import scope_allowing
 from tests.lexicalhelpers import (
     MODEL,
     QUERY,
@@ -35,7 +36,7 @@ async def search(repo, text, tenant="t1", allowed=ALL):
         analyzer_version=analyzer().version,
         embedding_model=MODEL,
         query_embedding=QUERY,
-        allowed_classifications=allowed,
+        scope=scope_allowing(tenant, allowed),
         top_k=100,
         params=PARAMS,
     )

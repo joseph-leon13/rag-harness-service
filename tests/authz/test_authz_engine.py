@@ -247,3 +247,17 @@ def test_unavailable_refuses_an_unknown_kind() -> None:
 
 def test_the_stale_thread_error_is_a_409() -> None:
     assert (ThreadStaleError.code, ThreadStaleError.http_status) == ("THREAD_STALE", 409)
+
+
+def test_the_container_carries_the_configured_policy_and_an_unknown_one_stops_startup() -> None:
+    from rag_harness_service.container import build_container
+    from rag_harness_service.core.exceptions import ConfigurationError
+    from tests.fakes import FakeModelProvider, make_settings
+
+    container = build_container(make_settings(), model_provider=FakeModelProvider())
+    assert isinstance(container.policy, PolicyEngine)
+    with pytest.raises(ConfigurationError):
+        build_container(
+            make_settings(authz_policy="builtin:no_such_policy"),
+            model_provider=FakeModelProvider(),
+        )

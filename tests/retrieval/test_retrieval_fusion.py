@@ -10,6 +10,7 @@ from rag_harness_service.retrieval.contracts import Candidate, RetrievalRequest
 from rag_harness_service.retrieval.stages.diversity import DiversityFilter
 from rag_harness_service.retrieval.stages.filtering import PermissionFilter
 from rag_harness_service.retrieval.stages.fusion import RrfFuser
+from tests.authzhelpers import scope_allowing
 
 
 def candidate(
@@ -114,7 +115,7 @@ def test_three_legs_sum_every_contribution():
 def request(config: RetrievalConfig | None = None) -> RetrievalRequest:
     return RetrievalRequest(
         tenant_id="t",
-        allowed_classifications=frozenset({Classification.PUBLIC}),
+        scope=scope_allowing("t", frozenset({Classification.PUBLIC})),
         question="q",
         top_k=5,
         config=config or RetrievalConfig(),

@@ -25,6 +25,7 @@ from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
 from rag_harness_service.harness.skills.loader import FileSkillLoader
 from rag_harness_service.pipelines.ingestion.indexing import index_document
 from rag_harness_service.repositories.memory import InMemoryVectorRepository
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -122,6 +123,7 @@ async def build_snapshot() -> dict[str, Any]:
             reset_timeout_s=settings.breaker_reset_seconds,
         ),
         skills=FileSkillLoader(),
+        policy=default_engine(),
     )
     runs = []
     for tenant, clearance, text in questions():

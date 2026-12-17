@@ -13,6 +13,7 @@ from rag_harness_service.core.exceptions import JobNotFoundError
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import StoredUpload
 from rag_harness_service.repositories.base import BlobStore
+from rag_harness_service.repositories.postgres.legacy_scope import refuse_attributes
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -41,6 +42,7 @@ class PostgresBlobStore(BlobStore):
         self._db = db
 
     async def put(self, upload: StoredUpload) -> None:
+        refuse_attributes("stored upload", upload.department, upload.region, upload.tags)
         try:
             async with self._db.tenant_tx(upload.tenant_id) as cur:
                 await cur.execute(

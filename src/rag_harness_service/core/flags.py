@@ -1,11 +1,11 @@
-"""Feature flags: allowlisted names, pluggable store, admin-only toggling."""
+"""Feature flags: allowlisted names, pluggable store, toggling by the platform action."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
 from rag_harness_service.core.config import Settings
-from rag_harness_service.core.exceptions import AuthorizationError, UnknownFlagError
+from rag_harness_service.core.exceptions import UnknownFlagError
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.core.text import NulRejectingRepository
 
@@ -82,12 +82,9 @@ class FeatureFlags:
     async def snapshot(self) -> dict[str, bool]:
         return {name.value: await self.is_enabled(name) for name in FlagName}
 
-    async def set_flag(
-        self, actor: Identity, name: str, enabled: bool, *, admin_role: str
-    ) -> dict[str, bool]:
-        # Authorise before name lookup so non-admins cannot probe the allowlist.
-        if not actor.has_role(admin_role):
-            raise AuthorizationError("admin role required to change flags")
+    async def set_flag(self, actor: Identity, name: str, enabled: bool) -> dict[str, bool]:
+        # Authorization (the flags.write action) is the route's: its require_action runs before
+        # this, so the allowlist cannot be probed by a caller who may not write.
         await self._store.set(
             parse_flag_name(name), enabled, updated_by=f"{actor.tenant_id}:{actor.user_id}"
         )

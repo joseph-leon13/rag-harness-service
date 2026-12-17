@@ -17,6 +17,7 @@ from tests.fakes import FakeModelProvider, ScriptedChatModel, auth_header
 
 RUN = "/api/v1/evals/run"
 ADMIN = auth_header(roles=["admin"])
+PLATFORM_ADMIN = auth_header(roles=["platform_admin"])
 EVAL_THREAD_RE = re.compile(r"^eval-[0-9a-f]{32}$")
 
 
@@ -189,7 +190,9 @@ async def test_judge_without_any_alias_is_422(rig: ApiRig) -> None:
 
 async def test_judge_with_the_llm_judge_flag_off_is_422(make_rig: RigFactory) -> None:
     rig = await make_rig(eval_judge_alias="judge")
-    off = await rig.client.put("/api/v1/flags/llm_judge", headers=ADMIN, json={"enabled": False})
+    off = await rig.client.put(
+        "/api/v1/flags/llm_judge", headers=PLATFORM_ADMIN, json={"enabled": False}
+    )
     assert off.status_code == 200
     response = await run(rig, samples=[sample()], use_llm_judge=True)
     assert response.status_code == 422

@@ -14,6 +14,7 @@ import numpy as np
 from pgvector import Vector
 from psycopg.types.json import Jsonb
 
+from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import (
     ChunkRecord,
@@ -30,6 +31,10 @@ from rag_harness_service.repositories.base import (
 )
 from rag_harness_service.repositories.memory import MAX_EMBEDDING_DIM, _validate_chunks
 from rag_harness_service.repositories.postgres import lexical
+from rag_harness_service.repositories.postgres.legacy_scope import (
+    classifications_readable_by,
+    refuse_attributes,
+)
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -147,6 +152,7 @@ class PostgresVectorRepository(VectorRepository):
     ) -> int:
         _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
         first = chunks[0]
+        refuse_attributes("document", first.department, first.region, first.tags)
         dim = len(first.embedding)
         rows = [
             (
@@ -207,6 +213,27 @@ class PostgresVectorRepository(VectorRepository):
             row = await cur.fetchone()
         return None if row is None else _document_info(row)
 
+    async def get_visible_document(
+        self, tenant_id: str, doc_id: str, *, scope: VisibilityScope
+    ) -> DocumentInfo | None:
+        info = await self.get_document(tenant_id, doc_id)
+        if info is None or info.classification not in classifications_readable_by(scope):
+            return None
+        return info
+
+    async def visible_doc_ids(
+        self, tenant_id: str, doc_ids: Sequence[str], *, scope: VisibilityScope
+    ) -> frozenset[str]:
+        readable = classifications_readable_by(scope)
+        found: set[str] = set()
+        async with self._db.tenant_tx(tenant_id) as cur:
+            for doc_id in doc_ids:
+                await cur.execute(_SELECT_DOCUMENT, (tenant_id, doc_id))
+                row = await cur.fetchone()
+                if row is not None and _document_info(row).classification in readable:
+                    found.add(doc_id)
+        return frozenset(found)
+
     async def delete_document(
         self, tenant_id: str, doc_id: str, *, guard: MutationGuard | None = None
     ) -> int:
@@ -253,9 +280,10 @@ class PostgresVectorRepository(VectorRepository):
         query_embedding: Sequence[float],
         *,
         embedding_model: str,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
+        allowed_classifications = classifications_readable_by(scope)
         dim = len(query_embedding)
         # An empty or oversized query can match no stored row (dimension 1..16000) and cannot be
         # sent as a pgvector value.
@@ -303,8 +331,9 @@ class PostgresVectorRepository(VectorRepository):
         *,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
+        allowed_classifications = classifications_readable_by(scope)
         async with self._db.tenant_tx(tenant_id) as cur:
             await cur.execute(
                 _STALE_SQL,
@@ -326,10 +355,11 @@ class PostgresVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
         params: Bm25Params,
     ) -> list[SearchHit]:
+        allowed_classifications = classifications_readable_by(scope)
         async with self._db.tenant_tx(tenant_id) as cur:
             return await lexical.search_lexical(
                 cur,
@@ -351,9 +381,10 @@ class PostgresVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
+        allowed_classifications = classifications_readable_by(scope)
         async with self._db.tenant_tx(tenant_id) as cur:
             return await lexical.search_identifiers(
                 cur,
@@ -371,8 +402,9 @@ class PostgresVectorRepository(VectorRepository):
         tenant_id: str,
         keys: Sequence[tuple[str, str]],
         *,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> dict[tuple[str, str], str]:
+        allowed_classifications = classifications_readable_by(scope)
         async with self._db.tenant_tx(tenant_id) as cur:
             return await lexical.get_parent_blocks(
                 cur, tenant_id, keys, allowed_classifications=allowed_classifications
@@ -385,8 +417,9 @@ class PostgresVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
+        allowed_classifications = classifications_readable_by(scope)
         async with self._db.tenant_tx(tenant_id) as cur:
             return await lexical.count_stale_analyzer(
                 cur,

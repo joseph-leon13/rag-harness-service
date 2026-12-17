@@ -14,6 +14,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryVectorRepository,
 )
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 TEXT = "Alpha beta gamma. " * 120  # several chunks at chunk_size 1000
@@ -64,9 +65,13 @@ async def test_the_service_and_the_runner_store_identical_chunks():
 
     query = HashingEmbeddings().embed_query("alpha beta")
     allowed = frozenset(Classification)
-    kwargs = dict(embedding_model="embed", allowed_classifications=allowed, top_k=50)
-    from_service = await vectors.search("svc", query, **kwargs)
-    from_runner = await vectors.search("runner", query, **kwargs)
+    kwargs = dict(embedding_model="embed", top_k=50)
+    from_service = await vectors.search(
+        "svc", query, scope=scope_allowing("svc", allowed), **kwargs
+    )
+    from_runner = await vectors.search(
+        "runner", query, scope=scope_allowing("runner", allowed), **kwargs
+    )
     assert written == len(from_runner) > 1
     assert [(h.chunk.chunk_id, h.chunk.text, h.chunk.embedding, h.score) for h in from_runner] == [
         (h.chunk.chunk_id, h.chunk.text, h.chunk.embedding, h.score) for h in from_service

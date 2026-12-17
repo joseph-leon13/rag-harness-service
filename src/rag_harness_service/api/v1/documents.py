@@ -5,7 +5,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from rag_harness_service.api.deps import CurrentIdentity, get_document_service, get_identity
+from rag_harness_service.api.deps import get_document_service, get_identity, require_action
+from rag_harness_service.authz.actions import Action
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.core.text import StorableText
 from rag_harness_service.models.domain import DocumentInfo
@@ -17,6 +18,9 @@ router = APIRouter(
 )
 
 DocumentServiceDep = Annotated[DocumentService, Depends(get_document_service)]
+Reader = Annotated[Identity, Depends(require_action(Action.DOCUMENT_READ))]
+Updater = Annotated[Identity, Depends(require_action(Action.DOCUMENT_UPDATE))]
+Deleter = Annotated[Identity, Depends(require_action(Action.DOCUMENT_DELETE))]
 
 
 def to_response(identity: Identity, info: DocumentInfo) -> DocumentResponse:
@@ -34,7 +38,7 @@ def to_response(identity: Identity, info: DocumentInfo) -> DocumentResponse:
 
 @router.get("/{doc_id}")
 async def get_document(
-    doc_id: StorableText, identity: CurrentIdentity, service: DocumentServiceDep
+    doc_id: StorableText, identity: Reader, service: DocumentServiceDep
 ) -> DocumentResponse:
     return to_response(identity, await service.get(identity, doc_id))
 
@@ -43,7 +47,7 @@ async def get_document(
 async def reclassify_document(
     doc_id: StorableText,
     body: ReclassifyRequest,
-    identity: CurrentIdentity,
+    identity: Updater,
     service: DocumentServiceDep,
 ) -> DocumentResponse:
     return to_response(identity, await service.reclassify(identity, doc_id, body.classification))
@@ -51,6 +55,6 @@ async def reclassify_document(
 
 @router.delete("/{doc_id}", status_code=204)
 async def delete_document(
-    doc_id: StorableText, identity: CurrentIdentity, service: DocumentServiceDep
+    doc_id: StorableText, identity: Deleter, service: DocumentServiceDep
 ) -> None:
     await service.delete(identity, doc_id)

@@ -4,13 +4,15 @@ No header other than Authorization is consulted for identity. Tenant and clearan
 from the verified token claims.
 """
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from rag_harness_service.authz.actions import Action
 from rag_harness_service.core.config import Settings
-from rag_harness_service.core.exceptions import AuthenticationError, AuthorizationError
+from rag_harness_service.core.exceptions import AuthenticationError
 from rag_harness_service.core.flags import FeatureFlags
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.services.contracts import RagServiceProtocol
@@ -81,13 +83,17 @@ async def get_identity(
     return await get_container(request).identity_provider.authenticate(credentials.credentials)
 
 
-async def require_admin(
-    request: Request, identity: Annotated[Identity, Depends(get_identity)]
-) -> Identity:
-    if not identity.has_role(get_container(request).settings.admin_role):
-        raise AuthorizationError("admin role required")
-    return identity
+def require_action(action: Action) -> Callable[..., Awaitable[Identity]]:
+    """The one authorization dependency: the caller's roles must grant `action`, else 403.
 
+    Every API operation declares the action it needs through this function; a route never
+    compares a role name itself. Returns the authenticated Identity.
+    """
 
-CurrentIdentity = Annotated[Identity, Depends(get_identity)]
-AdminIdentity = Annotated[Identity, Depends(require_admin)]
+    async def check(
+        request: Request, identity: Annotated[Identity, Depends(get_identity)]
+    ) -> Identity:
+        get_container(request).policy.require(identity, action)
+        return identity
+
+    return check

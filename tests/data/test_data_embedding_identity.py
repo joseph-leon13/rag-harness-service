@@ -20,6 +20,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryVectorRepository,
 )
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "rag_harness_service"
@@ -142,6 +143,7 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
         models=provider,
         breakers=breakers,
         skills=FileSkillLoader(),
+        policy=default_engine(),
     )
     result = await retrieve_with_diagnostics(deps, identity, "alpha beta gamma delta", top_k=5)
     assert [c["doc_id"] for c in result.chunks] == [job.doc_id]
@@ -192,6 +194,7 @@ async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(la
         models=provider,
         breakers=breakers,
         skills=FileSkillLoader(),
+        policy=default_engine(),
     )
     result = await retrieve_with_diagnostics(deps, identity, "alpha beta gamma delta", top_k=5)
 

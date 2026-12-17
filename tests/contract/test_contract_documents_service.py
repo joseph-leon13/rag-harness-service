@@ -14,6 +14,7 @@ from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import ChunkRecord
 from rag_harness_service.services import document_policy
 from rag_harness_service.services.documents import DocumentService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import make_settings
 
 INTERNAL, CONFIDENTIAL, RESTRICTED = (
@@ -62,7 +63,7 @@ async def search_as(repos, identity) -> list[str]:
         identity.tenant_id,
         VECTOR,
         embedding_model=MODEL,
-        allowed_classifications=identity.readable_classifications(),
+        scope=scope_allowing(identity.tenant_id, identity.readable_classifications()),
         top_k=10,
     )
     return [hit.chunk.chunk_id for hit in hits]
@@ -156,7 +157,7 @@ async def test_raise_applies_to_search_immediately(repos):
         "tenant-a",
         VECTOR,
         embedding_model=MODEL,
-        allowed_classifications=frozenset(Classification),
+        scope=scope_allowing("tenant-a", frozenset(Classification)),
         top_k=10,
     )
     assert {hit.chunk.classification for hit in hits} == {CONFIDENTIAL}

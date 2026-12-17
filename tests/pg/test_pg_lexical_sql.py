@@ -13,6 +13,7 @@ from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.repositories.base import Bm25Params
 from rag_harness_service.repositories.postgres import lexical
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
+from tests.authzhelpers import scope_allowing
 from tests.lexicalhelpers import MODEL, QUERY, analyzer, indexed_chunk, terms_of_text
 from tests.pgtest import PgUrls
 
@@ -111,7 +112,7 @@ async def test_the_dense_score_of_a_lexical_hit_is_the_vector_search_score(pg_db
     dense = {
         hit.chunk.chunk_id: hit.score
         for hit in await repo.search(
-            "A", QUERY, embedding_model=MODEL, allowed_classifications=ALL, top_k=10
+            "A", QUERY, embedding_model=MODEL, scope=scope_allowing("A", ALL), top_k=10
         )
     }
 
@@ -121,7 +122,7 @@ async def test_the_dense_score_of_a_lexical_hit_is_the_vector_search_score(pg_db
         analyzer_version=analyzer().version,
         embedding_model=MODEL,
         query_embedding=QUERY,
-        allowed_classifications=ALL,
+        scope=scope_allowing("A", ALL),
         top_k=10,
         params=Bm25Params(k1=1.2, b=0.75),
     )

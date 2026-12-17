@@ -8,6 +8,7 @@ import pytest
 
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ChunkRecord, DocumentInfo
+from tests.authzhelpers import default_engine, scope_allowing
 
 ALL = frozenset(Classification)
 LOW = frozenset({Classification.PUBLIC, Classification.INTERNAL})
@@ -45,7 +46,7 @@ async def upsert(repo, tenant, doc, chunks, **kwargs):
 
 async def search(repo, tenant="t1", query=(1.0, 0.0), allowed=ALL, top_k=10, model=MODEL):
     return await repo.search(
-        tenant, query, embedding_model=model, allowed_classifications=allowed, top_k=top_k
+        tenant, query, embedding_model=model, scope=scope_allowing(tenant, allowed), top_k=top_k
     )
 
 
@@ -116,11 +117,11 @@ async def test_unreadable_classification_never_displaces_allowed_chunk(repos):
     assert [h.chunk.doc_id for h in hits] == ["open"]
 
 
-async def test_empty_allowed_set_and_unknown_tenant_return_nothing(repos):
+async def test_an_unreadable_document_and_an_unknown_tenant_return_nothing(repos):
     repo = repos.vectors
-    await upsert(repo, "t1", "a", [chunk("t1", "a", 0, (1.0, 0.0))])
+    await upsert(repo, "t1", "a", [chunk("t1", "a", 0, (1.0, 0.0), Classification.RESTRICTED)])
 
-    assert await search(repo, allowed=frozenset()) == []
+    assert await search(repo, allowed=frozenset({Classification.PUBLIC})) == []
     assert await search(repo, tenant="nobody") == []
 
 
@@ -505,7 +506,7 @@ async def test_count_stale_embeddings_counts_other_model_or_dimension_only(repos
     await upsert(repo, "t1", "oldd", [chunk("t1", "oldd", 0, (1.0, 0.0, 0.0))])
 
     stale = await repos.vectors.count_stale_embeddings(
-        "t1", embedding_model=MODEL, embedding_dim=2, allowed_classifications=ALL
+        "t1", embedding_model=MODEL, embedding_dim=2, scope=scope_allowing("t1", ALL)
     )
 
     assert stale == 4
@@ -526,12 +527,12 @@ async def test_count_stale_embeddings_ignores_unreadable_documents_and_other_ten
     await upsert(repo, "t2", "theirs", [chunk("t2", "theirs", 0, (1.0, 0.0), model="m0")])
 
     kwargs = {"embedding_model": MODEL, "embedding_dim": 2}
-    assert await repo.count_stale_embeddings("t1", allowed_classifications=LOW, **kwargs) == 1
-    assert await repo.count_stale_embeddings("t1", allowed_classifications=ALL, **kwargs) == 6
+    assert await repo.count_stale_embeddings("t1", scope=scope_allowing("t1", LOW), **kwargs) == 1
+    assert await repo.count_stale_embeddings("t1", scope=scope_allowing("t1", ALL), **kwargs) == 6
     assert (
-        await repo.count_stale_embeddings("t1", allowed_classifications=frozenset(), **kwargs) == 0
+        await repo.count_stale_embeddings("nobody", scope=scope_allowing("nobody", ALL), **kwargs)
+        == 0
     )
-    assert await repo.count_stale_embeddings("nobody", allowed_classifications=ALL, **kwargs) == 0
 
 
 # --- numeric parity ---------------------------------------------------------------------------
@@ -696,6 +697,7 @@ async def test_retrieval_flags_partial_staleness_over_readable_documents_only(re
         models=provider,
         breakers=BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0),
         skills=FileSkillLoader(),
+        policy=default_engine(),
     )
     vector = embeddings._vec("alpha")
     repo = repos.vectors

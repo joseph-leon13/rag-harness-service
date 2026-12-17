@@ -14,7 +14,7 @@ The gaps ("stale authority" = state stored under old authority and served under 
 - the review queue authorizes from one turn's denormalised classification;
 - a hidden document and a missing one differ in their error bodies;
 - re-ingest and default ids reveal that a hidden document exists;
-- any tenant admin can change process-global flags.
+- any tenant admin can change process-global flags (closed: only a platform role may).
 """
 
 from datetime import UTC, datetime
@@ -441,7 +441,6 @@ async def test_default_doc_id_of_the_same_bytes_differs_between_two_users_of_one
 # --- platform flags need a platform role ------------------------------------------------
 
 
-@gap("a tenant `admin` token toggles process-global flags (200), no platform role is required")
 async def test_tenant_admin_cannot_toggle_a_global_flag(rig: ApiRig) -> None:
     response = await rig.client.put(
         f"{FLAGS}/llm_judge", headers=auth_header(roles=["admin"]), json={"enabled": False}

@@ -3,15 +3,10 @@ import hashlib
 import pytest
 
 from rag_harness_service.core.exceptions import (
-    AuthorizationError,
-    ConfigurationError,
     InvalidRequestError,
-    NotFoundError,
     UnknownSkillError,
 )
-from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.harness.skills.loader import FileSkillLoader
-from rag_harness_service.harness.tools import ToolRegistry, ToolSpec
 
 
 def test_bundled_skills_load_with_content_hash_version():
@@ -61,46 +56,3 @@ def test_symlink_escape_rejected(tmp_path):
     (skills / "link.md").symlink_to(outside / "secret.md")
     with pytest.raises(InvalidRequestError):
         FileSkillLoader(skills).load("link")
-
-
-def ident(clearance: Classification) -> Identity:
-    return Identity("t", "u", clearance)
-
-
-def make_registry() -> ToolRegistry:
-    registry = ToolRegistry()
-    registry.register(ToolSpec("echo", "echo", Classification.PUBLIC, lambda text: text))
-
-    async def secret(n: int) -> int:
-        return n * 2
-
-    registry.register(ToolSpec("vault", "vault", Classification.CONFIDENTIAL, secret))
-    return registry
-
-
-def test_available_for_filters_by_clearance():
-    r = make_registry()
-    assert [t.name for t in r.available_for(ident(Classification.INTERNAL))] == ["echo"]
-    assert [t.name for t in r.available_for(ident(Classification.RESTRICTED))] == ["echo", "vault"]
-
-
-async def test_invoke_sync_and_async_handlers():
-    r = make_registry()
-    assert await r.invoke(ident(Classification.PUBLIC), "echo", text="hi") == "hi"
-    assert await r.invoke(ident(Classification.CONFIDENTIAL), "vault", n=4) == 8
-
-
-async def test_invoke_below_clearance_forbidden():
-    with pytest.raises(AuthorizationError):
-        await make_registry().invoke(ident(Classification.INTERNAL), "vault", n=1)
-
-
-async def test_invoke_unknown_tool():
-    with pytest.raises(NotFoundError):
-        await make_registry().invoke(ident(Classification.RESTRICTED), "nope")
-
-
-def test_duplicate_registration_refused():
-    r = make_registry()
-    with pytest.raises(ConfigurationError):
-        r.register(ToolSpec("echo", "again", Classification.PUBLIC, lambda: None))

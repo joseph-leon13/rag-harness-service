@@ -1,6 +1,6 @@
 import pytest
 
-from rag_harness_service.core.exceptions import AuthorizationError, UnknownFlagError
+from rag_harness_service.core.exceptions import UnknownFlagError
 from rag_harness_service.core.flags import (
     FeatureFlags,
     FlagName,
@@ -30,26 +30,15 @@ async def test_snapshot_uses_defaults(flags):
 
 
 async def test_store_overrides_default(flags):
-    await flags.set_flag(actor("admin"), "llm_judge", False, admin_role="admin")
+    await flags.set_flag(actor("admin"), "llm_judge", False)
     assert await flags.is_enabled(FlagName.LLM_JUDGE) is False
     assert (await flags.snapshot())["llm_judge"] is False
     assert await flags.is_enabled(FlagName.HITL_LOW_CONFIDENCE) is True
 
 
-async def test_non_admin_raises_and_changes_nothing(flags):
-    with pytest.raises(AuthorizationError):
-        await flags.set_flag(actor("user"), "llm_judge", False, admin_role="admin")
-    assert await flags.is_enabled(FlagName.LLM_JUDGE) is True
-
-
 async def test_unknown_flag_raises(flags):
     with pytest.raises(UnknownFlagError):
-        await flags.set_flag(actor("admin"), "nope", True, admin_role="admin")
-
-
-async def test_non_admin_unknown_flag_gets_authorization_error(flags):
-    with pytest.raises(AuthorizationError):
-        await flags.set_flag(actor(), "nope", True, admin_role="admin")
+        await flags.set_flag(actor("admin"), "nope", True)
 
 
 def test_parse_flag_name():
@@ -89,7 +78,6 @@ async def test_set_flag_records_who_changed_it_as_tenant_and_user():
         Identity("acme", "root", Classification.INTERNAL, frozenset({"admin"})),
         "llm_judge",
         False,
-        admin_role="admin",
     )
 
     assert store.updated_by == ["acme:root"]

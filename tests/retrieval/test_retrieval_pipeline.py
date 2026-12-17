@@ -15,6 +15,7 @@ from rag_harness_service.retrieval.config import (
     resolve_retrieval_config,
 )
 from rag_harness_service.retrieval.contracts import STAGE_ORDER
+from tests.authzhelpers import scope_allowing
 from tests.fakes import make_settings
 from tests.retrievalhelpers import EVERYTHING, build_env
 
@@ -454,7 +455,7 @@ async def test_a_collapsed_parent_sits_at_the_best_rows_position_and_scores_its_
             "svc",
             env.embeddings.embed_query(question),
             embedding_model=_identity(env),
-            allowed_classifications=EVERYTHING,
+            scope=scope_allowing("svc", EVERYTHING),
             top_k=1,
         )
     )[0]

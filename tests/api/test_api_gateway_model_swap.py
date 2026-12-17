@@ -23,6 +23,7 @@ from tests.api.apihelpers import (
     parse_sse,
 )
 from tests.api.conftest import RigFactory
+from tests.authzhelpers import scope_allowing
 from tests.core.test_core_gateway_config import CONFIG_PATH, EXAMPLE_PATH
 from tests.fakes import auth_header
 from tests.gatewaymock import (
@@ -153,7 +154,7 @@ async def test_ingest_under_a_new_identity_is_accepted_and_the_two_identities_ne
         "tenant-a",
         embedding_model=identity_of(rig),
         embedding_dim=WIDTH,
-        allowed_classifications=frozenset(Classification),
+        scope=scope_allowing("tenant-a", frozenset(Classification)),
     )
     assert stale_chunks == 1
     body = (await ask(rig, OTHER_QUESTION, thread_id="mixed")).json()

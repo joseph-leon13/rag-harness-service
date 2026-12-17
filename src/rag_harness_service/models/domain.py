@@ -90,6 +90,11 @@ class ChunkRecord:
     term_count: int | None = field(default=None, kw_only=True)  # == sum(terms.values())
     identifiers: tuple[IdentifierOccurrence, ...] = field(default=(), kw_only=True)
     parent_id: str | None = field(default=None, kw_only=True)
+    # Document attributes the visibility policy reads (like `classification`: the document's, as
+    # the search read it). None / empty means the document carries no such attribute.
+    department: str | None = field(default=None, kw_only=True)
+    region: str | None = field(default=None, kw_only=True)
+    tags: frozenset[str] = field(default=frozenset(), kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +113,9 @@ class DocumentInfo:
     updated_at: datetime
     analyzer_version: str | None = None  # the analyzer that indexed the chunks' terms
     chunker_version: str | None = None  # recorded, never filtered on
+    department: str | None = None  # attribute the visibility policy reads; None: no restriction
+    region: str | None = None
+    tags: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +156,9 @@ class IngestJob:
     updated_at: datetime
     error: str | None = None
     chunk_count: int | None = None
+    department: str | None = None  # attributes the document will carry once indexed
+    region: str | None = None
+    tags: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +177,9 @@ class StoredUpload:
     submitter_clearance: Classification
     submitter_roles: frozenset[str]
     recovery_count: int = 0
+    department: str | None = None  # attributes the document will carry once indexed
+    region: str | None = None
+    tags: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

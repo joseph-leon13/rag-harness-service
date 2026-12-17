@@ -16,6 +16,7 @@ from rag_harness_service.retrieval.contracts import STAGE_ORDER, RetrievalReques
 from rag_harness_service.retrieval.deps import RetrievalDeps
 from rag_harness_service.retrieval.pipeline import run_retrieval
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 from tests.pgtest import PgUrls
 
@@ -74,7 +75,7 @@ async def test_hybrid_retrieval_over_postgres_respects_tenant_clearance_and_scor
             deps,
             RetrievalRequest(
                 tenant_id=tenant,
-                allowed_classifications=allowed,
+                scope=scope_allowing(tenant, allowed),
                 question=question,
                 top_k=10,
                 config=FULL,
@@ -101,7 +102,7 @@ async def test_hybrid_retrieval_over_postgres_respects_tenant_clearance_and_scor
                 "svc",
                 embeddings.embed_query(question),
                 embedding_model=embedding_identity(settings.embedding_spec),
-                allowed_classifications=frozenset(Classification),
+                scope=scope_allowing("svc", frozenset(Classification)),
                 top_k=50,
             )
         }

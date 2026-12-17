@@ -7,14 +7,12 @@ point is that the status is pinned. Every operation runs on a fresh in-process a
 the requests are deterministic and have no external side effects.
 
 Token kinds: no token; a valid token with no roles; roles ["admin"]; roles ["editor"]; a valid token
-for another tenant.
+for another tenant; roles ["platform_admin"] (the operator role: flags only).
 
-Expected future change: once role enforcement lands, the no-role and admin columns must stay
-identical except `PUT /api/v1/flags/{name}`, which becomes admin-only. Note the golden records that
-today the admin column already differs from the no-role column on the routes that use the
-existing admin check (evals run, feedback candidates and review, flag update); a deliberate
-reviewed diff must keep that comparison explicit. Update this golden in the same diff, and
-nothing unrelated in it should move.
+Role enforcement is in: against the pre-enforcement golden the no-role, admin, editor and other-
+tenant columns are unchanged except `PUT /api/v1/flags/{name}` for admin (200 -> 403): only a
+platform admin writes flags now. The `admin` column still differs from the no-role column on the
+routes only an admin may use (evals run, feedback candidates and review).
 
 Regenerate with RAG_REGEN_GOLDEN=1 (rewrites the fixture from the current code, then
 compares) and review the diff by hand.
@@ -48,7 +46,7 @@ JSON_BODIES: dict[str, dict[str, Any]] = {
     "ReviewRequest": {"decision": "reject"},
     "RewindRequest": {"checkpoint_id": "cp-1"},
 }
-TOKEN_KINDS = ("no_token", "no_roles", "admin", "editor", "other_tenant")
+TOKEN_KINDS = ("no_token", "no_roles", "admin", "editor", "other_tenant", "platform_admin")
 
 
 def headers_for(kind: str) -> dict[str, str]:
@@ -61,6 +59,8 @@ def headers_for(kind: str) -> dict[str, str]:
             return auth_header(roles=["admin"])
         case "editor":
             return auth_header(roles=["editor"])
+        case "platform_admin":
+            return auth_header(roles=["platform_admin"])
         case "other_tenant":
             return auth_header(tenant_id="tenant-b", user_id="user-2")
     raise AssertionError(kind)

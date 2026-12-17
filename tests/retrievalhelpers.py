@@ -20,6 +20,7 @@ from rag_harness_service.retrieval.contracts import RetrievalOutcome, RetrievalR
 from rag_harness_service.retrieval.deps import RetrievalDeps
 from rag_harness_service.retrieval.pipeline import run_retrieval
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 TENANT = "svc"
@@ -72,7 +73,7 @@ class Env:
     ) -> RetrievalRequest:
         return RetrievalRequest(
             tenant_id=tenant,
-            allowed_classifications=allowed,
+            scope=scope_allowing(tenant, allowed),
             question=question,
             top_k=top_k,
             config=config,

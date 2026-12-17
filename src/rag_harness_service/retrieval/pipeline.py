@@ -128,7 +128,7 @@ async def run_retrieval(deps: RetrievalDeps, request: RetrievalRequest) -> Retri
     violations = sum(verdict.dropped.values())
     if violations:
         logger.error(
-            "retrieval dropped %d candidate(s) outside the caller's tenant or clearance "
+            "retrieval dropped %d candidate(s) outside the caller's tenant or visibility scope "
             "(tenant=%s)",
             violations,
             request.tenant_id,
@@ -175,7 +175,7 @@ async def run_retrieval(deps: RetrievalDeps, request: RetrievalRequest) -> Retri
         request.tenant_id,
         embedding_model=query.embedding_model,
         embedding_dim=len(query.embedding),
-        allowed_classifications=request.allowed_classifications,
+        scope=request.scope,
     )
     stale_analyzer = 0
     if (
@@ -189,7 +189,7 @@ async def run_retrieval(deps: RetrievalDeps, request: RetrievalRequest) -> Retri
             analyzer_version=query.analyzer_version,
             embedding_model=query.embedding_model,
             embedding_dim=len(query.embedding),
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
         )
 
     profile = deps.profile

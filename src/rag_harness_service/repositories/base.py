@@ -9,6 +9,7 @@ from typing import Final
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
+from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.core.text import NulRejectingRepository
 from rag_harness_service.models.domain import (
@@ -60,8 +61,9 @@ class VectorRepository(NulRejectingRepository, ABC):
     ) -> int:
         """Atomically replace ALL chunks of (tenant_id, doc_id); returns chunks written.
         ValueError, nothing written, if: chunks is empty; a chunk's tenant_id/doc_id differs from
-        the arguments; chunk_ids repeat; chunks disagree on classification, embedding_model or
-        len(embedding); embedding_model is empty; the dimension is not 1..16000.
+        the arguments; chunk_ids repeat; chunks disagree on classification,
+        department, region, tags, embedding_model or len(embedding); embedding_model is empty; the
+        dimension is not 1..16000.
         Lexical data, also ValueError with nothing written, when: chunks disagree on
         analyzer_version; an analyzer_version or chunker_version is the empty string; a chunk WITH
         analyzer_version has term_count != sum(terms.values()), a tf < 1 or an empty term; a chunk
@@ -78,7 +80,24 @@ class VectorRepository(NulRejectingRepository, ABC):
         absent) BEFORE anything changes; whatever it raises propagates and nothing changes."""
 
     @abstractmethod
-    async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None: ...
+    async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
+        """UNSCOPED read of one document row: it returns a row the caller may not be allowed to
+        see. Only the callers in the caller allowlist of tests/authz/test_authz_memory_gate.py
+        may use it (a source scan fails on any other); a path that returns the row to a user
+        uses `get_visible_document`."""
+
+    @abstractmethod
+    async def get_visible_document(
+        self, tenant_id: str, doc_id: str, *, scope: VisibilityScope
+    ) -> DocumentInfo | None:
+        """The document when `scope` allows it; None when it is hidden OR missing, with no
+        difference a caller could observe."""
+
+    @abstractmethod
+    async def visible_doc_ids(
+        self, tenant_id: str, doc_ids: Sequence[str], *, scope: VisibilityScope
+    ) -> frozenset[str]:
+        """The subset of `doc_ids` that exist in the tenant AND that `scope` allows."""
 
     async def get_document_classification(
         self, tenant_id: str, doc_id: str
@@ -112,14 +131,14 @@ class VectorRepository(NulRejectingRepository, ABC):
         query_embedding: Sequence[float],
         *,
         embedding_model: str,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
-        """Filter by tenant AND document classification AND (embedding_model,
+        """Filter by tenant AND the caller's visibility scope AND (embedding_model,
         len(query_embedding)) FIRST, then rank by cosine score descending, ties by chunk_id
         ascending (codepoint order). EXACT: never an approximate index. A zero-norm query or chunk
         scores 0.0. top_k <= 0 returns []. Hit chunks carry the document's CURRENT
-        classification."""
+        classification and attributes."""
 
     @abstractmethod
     async def count_stale_embeddings(
@@ -128,7 +147,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         *,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
         """Chunks in READABLE documents embedded with another model or dimension (so invisible to
         search). Never counts unreadable documents: no existence oracle."""
@@ -142,11 +161,11 @@ class VectorRepository(NulRejectingRepository, ABC):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
         params: Bm25Params,
     ) -> list[SearchHit]:
-        """BM25 over chunks that are VISIBLE (tenant AND document classification) AND searchable
+        """BM25 over chunks that are VISIBLE (tenant AND the visibility scope) AND searchable
         under (embedding_model, len(query_embedding)) AND stamped with analyzer_version. N, avgdl
         and every df are computed over exactly that set at query time: a document the caller cannot
         read never changes a score. Terms are deduplicated by key; a group scores as ONE term
@@ -165,7 +184,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
         """Exact match of normalized identifier values over the same visible+searchable+stamped
@@ -178,7 +197,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         tenant_id: str,
         keys: Sequence[tuple[str, str]],
         *,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> dict[tuple[str, str], str]:
         """(doc_id, parent_id) -> text for READABLE documents only; unknown or unreadable keys are
         simply absent (no existence oracle)."""
@@ -191,7 +210,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         analyzer_version: str,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
         """Readable, searchable chunks whose analyzer_version differs (NULL included)."""
 
@@ -201,7 +220,7 @@ class VectorRepository(NulRejectingRepository, ABC):
     ) -> list[str]:
         """Every doc id (any classification) ascending in CODEPOINT order after `after`, at most
         `limit` (<= 0 -> []). MAINTENANCE/EVAL ONLY: an existence oracle by design; a source-scan
-        gate allows callers only under evals/."""
+        test allows only the callers in its allowlist (today the eval runner)."""
 
     @abstractmethod
     async def count(self, tenant_id: str) -> int: ...

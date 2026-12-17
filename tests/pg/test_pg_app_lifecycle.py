@@ -37,7 +37,7 @@ from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
 
-ADMIN = {"tenant_id": "tenant-a", "user_id": "root", "roles": ["admin"]}
+OPERATOR = {"tenant_id": "tenant-a", "user_id": "root", "roles": ["platform_admin"]}
 TENANT_A = {"tenant_id": "tenant-a", "user_id": "alice"}
 TENANT_B = {"tenant_id": "tenant-b", "user_id": "bob"}
 
@@ -194,7 +194,7 @@ async def test_state_survives_an_app_restart_on_the_same_database(pg_clean: PgUr
         )
         trace_id = answer.json()["trace_id"]
         flag = await first.client.put(
-            "/api/v1/flags/llm_judge", headers=auth_header(**ADMIN), json={"enabled": True}
+            "/api/v1/flags/llm_judge", headers=auth_header(**OPERATOR), json={"enabled": True}
         )
         assert flag.status_code == 200 and flag.json()["flags"]["llm_judge"] is True
         before = await first.client.get("/api/v1/flags", headers=auth_header(**TENANT_A))

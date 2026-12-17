@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
+from rag_harness_service.authz.predicate import DocAttributes
+from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.exceptions import (
     CandidateNotPendingError,
     FeedbackNotFoundError,
@@ -45,6 +47,7 @@ from rag_harness_service.repositories.base import (
     TraceRepository,
     VectorRepository,
 )
+from rag_harness_service.repositories.memory_scope import visible_entries
 
 MAX_EMBEDDING_DIM = 16_000  # pgvector's storage limit for the vector type
 ACTIVE_JOB_STATUSES = (JobStatus.QUEUED, JobStatus.RUNNING)
@@ -141,6 +144,14 @@ def _validate_dense(tenant_id: str, doc_id: str, chunks: Sequence[ChunkRecord]) 
             raise ValueError(
                 "chunks of one document must share classification, embedding_model and dimension"
             )
+        if (chunk.department, chunk.region, chunk.tags) != (
+            first.department,
+            first.region,
+            first.tags,
+        ):
+            raise ValueError("chunks of one document must share department, region and tags")
+    # a malformed attribute value is refused here, not later when a scope reads it
+    DocAttributes(first.classification, first.department, first.region, first.tags)
 
 
 class InMemoryVectorRepository(VectorRepository):
@@ -189,6 +200,9 @@ class InMemoryVectorRepository(VectorRepository):
                 updated_at=now,
                 analyzer_version=first.analyzer_version,
                 chunker_version=chunker_version,
+                department=first.department,
+                region=first.region,
+                tags=first.tags,
             )
             self._store.setdefault(tenant_id, {})[doc_id] = _DocEntry(
                 info, tuple(chunks), tuple(parents)
@@ -200,6 +214,20 @@ class InMemoryVectorRepository(VectorRepository):
         async with self._lock:
             entry = self._store.get(tenant_id, {}).get(doc_id)
             return None if entry is None else entry.info
+
+    async def get_visible_document(
+        self, tenant_id: str, doc_id: str, *, scope: VisibilityScope
+    ) -> DocumentInfo | None:
+        async with self._lock:
+            entry = visible_entries(self._store, tenant_id, scope).get(doc_id)
+            return None if entry is None else entry.info
+
+    async def visible_doc_ids(
+        self, tenant_id: str, doc_ids: Sequence[str], *, scope: VisibilityScope
+    ) -> frozenset[str]:
+        async with self._lock:
+            visible = visible_entries(self._store, tenant_id, scope)
+            return frozenset(doc_id for doc_id in doc_ids if doc_id in visible)
 
     async def delete_document(
         self, tenant_id: str, doc_id: str, *, guard: MutationGuard | None = None
@@ -248,7 +276,7 @@ class InMemoryVectorRepository(VectorRepository):
         query_embedding: Sequence[float],
         *,
         embedding_model: str,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
         if top_k <= 0:
@@ -256,12 +284,11 @@ class InMemoryVectorRepository(VectorRepository):
         query = np.asarray(query_embedding, dtype=float)
         query_norm = float(np.linalg.norm(query))
         async with self._lock:
-            # Filter by tenant AND document classification AND (model, dimension) before scoring.
+            # Filter by tenant AND the visibility scope AND (model, dimension) before scoring.
             candidates = [
                 chunk
-                for entry in self._store.get(tenant_id, {}).values()
-                if entry.info.classification in allowed_classifications
-                and entry.info.embedding_model == embedding_model
+                for entry in visible_entries(self._store, tenant_id, scope).values()
+                if entry.info.embedding_model == embedding_model
                 and entry.info.embedding_dim == query.shape[0]
                 for chunk in entry.chunks
             ]
@@ -287,19 +314,18 @@ class InMemoryVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
         params: Bm25Params,
     ) -> list[SearchHit]:
         async with self._lock:
             return self._lexical.search_lexical(
                 tenant_id,
-                self._store.get(tenant_id, {}),
+                visible_entries(self._store, tenant_id, scope),
                 terms,
                 analyzer_version=analyzer_version,
                 embedding_model=embedding_model,
                 query_embedding=query_embedding,
-                allowed_classifications=allowed_classifications,
                 top_k=top_k,
                 params=params,
             )
@@ -312,18 +338,17 @@ class InMemoryVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
         top_k: int,
     ) -> list[SearchHit]:
         async with self._lock:
             return self._lexical.search_identifiers(
                 tenant_id,
-                self._store.get(tenant_id, {}),
+                visible_entries(self._store, tenant_id, scope),
                 values,
                 analyzer_version=analyzer_version,
                 embedding_model=embedding_model,
                 query_embedding=query_embedding,
-                allowed_classifications=allowed_classifications,
                 top_k=top_k,
             )
 
@@ -332,13 +357,11 @@ class InMemoryVectorRepository(VectorRepository):
         tenant_id: str,
         keys: Sequence[tuple[str, str]],
         *,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> dict[tuple[str, str], str]:
         async with self._lock:
             return memory_lexical.get_parent_blocks(
-                self._store.get(tenant_id, {}),
-                keys,
-                allowed_classifications=allowed_classifications,
+                visible_entries(self._store, tenant_id, scope), keys
             )
 
     async def count_stale_analyzer(
@@ -348,15 +371,14 @@ class InMemoryVectorRepository(VectorRepository):
         analyzer_version: str,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
         async with self._lock:
             return memory_lexical.count_stale_analyzer(
-                self._store.get(tenant_id, {}),
+                visible_entries(self._store, tenant_id, scope),
                 analyzer_version=analyzer_version,
                 embedding_model=embedding_model,
                 embedding_dim=embedding_dim,
-                allowed_classifications=allowed_classifications,
             )
 
     async def list_document_ids(
@@ -373,14 +395,13 @@ class InMemoryVectorRepository(VectorRepository):
         *,
         embedding_model: str,
         embedding_dim: int,
-        allowed_classifications: frozenset[Classification],
+        scope: VisibilityScope,
     ) -> int:
         async with self._lock:
             return sum(
                 entry.info.chunk_count
-                for entry in self._store.get(tenant_id, {}).values()
-                if entry.info.classification in allowed_classifications
-                and (entry.info.embedding_model, entry.info.embedding_dim)
+                for entry in visible_entries(self._store, tenant_id, scope).values()
+                if (entry.info.embedding_model, entry.info.embedding_dim)
                 != (embedding_model, embedding_dim)
             )
 

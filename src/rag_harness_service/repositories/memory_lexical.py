@@ -3,13 +3,15 @@ and the lexical-adjacent reads.
 
 `LexicalIndex` is owned by one InMemoryVectorRepository. Its upsert and delete hooks keep
 `term -> {(doc_id, chunk_id): tf}` and `identifier value -> {(doc_id, chunk_id): count}` per
-tenant; a search builds the VISIBLE chunk set (classification, embedding identity, analyzer
-stamp) from the tenant's `doc_id -> _DocEntry` mapping and takes N, avgdl and every df from it
-alone, dropping postings outside it: a document the caller cannot read never changes a score.
+tenant; a search builds the chunk set (embedding identity, analyzer stamp) from the mapping it
+is given, which the caller has ALREADY filtered with `memory_scope.visible_entries`, and takes N,
+avgdl and every df from it alone, dropping postings outside it:
+a document the caller cannot read never changes a score.
 Results are sorted by `(-score, chunk_id, doc_id)`, the same canonical order the Postgres backend
 applies after its SQL fetch.
 
-The searches and reads take the tenant's mapping and run under the repository lock."""
+The searches and reads take the tenant's VISIBLE mapping (never the raw store) and run under the
+repository lock."""
 
 import dataclasses
 from collections import defaultdict
@@ -18,7 +20,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ChunkRecord, LexicalTerm, SearchHit
 from rag_harness_service.retrieval.lexical.bm25 import idf, term_score, unique_terms
 
@@ -44,13 +45,11 @@ def _visible_chunks(
     analyzer_version: str,
     embedding_model: str,
     embedding_dim: int,
-    allowed_classifications: frozenset[Classification],
 ) -> dict[_ChunkKey, ChunkRecord]:
     return {
         (entry.info.doc_id, chunk.chunk_id): chunk
         for entry in entries.values()
-        if entry.info.classification in allowed_classifications
-        and entry.info.embedding_model == embedding_model
+        if entry.info.embedding_model == embedding_model
         and entry.info.embedding_dim == embedding_dim
         and entry.info.analyzer_version == analyzer_version
         for chunk in entry.chunks
@@ -125,7 +124,6 @@ class LexicalIndex:
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
         top_k: int,
         params: "Bm25Params",
     ) -> list[SearchHit]:
@@ -136,7 +134,6 @@ class LexicalIndex:
             analyzer_version=analyzer_version,
             embedding_model=embedding_model,
             embedding_dim=len(query_embedding),
-            allowed_classifications=allowed_classifications,
         )
         if not visible:
             return []
@@ -168,7 +165,6 @@ class LexicalIndex:
         analyzer_version: str,
         embedding_model: str,
         query_embedding: Sequence[float],
-        allowed_classifications: frozenset[Classification],
         top_k: int,
     ) -> list[SearchHit]:
         if top_k <= 0 or not values or not query_embedding:
@@ -178,7 +174,6 @@ class LexicalIndex:
             analyzer_version=analyzer_version,
             embedding_model=embedding_model,
             embedding_dim=len(query_embedding),
-            allowed_classifications=allowed_classifications,
         )
         distinct: dict[_ChunkKey, int] = defaultdict(int)
         occurrences: dict[_ChunkKey, int] = defaultdict(int)
@@ -196,15 +191,13 @@ class LexicalIndex:
 def get_parent_blocks(
     entries: Mapping[str, "_DocEntry"],
     keys: Sequence[tuple[str, str]],
-    *,
-    allowed_classifications: frozenset[Classification],
 ) -> dict[tuple[str, str], str]:
     """READABLE documents only; an unknown document, an unreadable one and an unknown parent id
     are all simply absent from the result."""
     found: dict[tuple[str, str], str] = {}
     for doc_id, parent_id in keys:
         entry = entries.get(doc_id)
-        if entry is None or entry.info.classification not in allowed_classifications:
+        if entry is None:
             continue
         for parent in entry.parents:
             if parent.parent_id == parent_id:
@@ -218,15 +211,13 @@ def count_stale_analyzer(
     analyzer_version: str,
     embedding_model: str,
     embedding_dim: int,
-    allowed_classifications: frozenset[Classification],
 ) -> int:
     """Chunks of readable documents that search could reach (same model and dimension) but whose
     analyzer stamp differs from `analyzer_version`; an unstamped (None) document counts."""
     return sum(
         entry.info.chunk_count
         for entry in entries.values()
-        if entry.info.classification in allowed_classifications
-        and (entry.info.embedding_model, entry.info.embedding_dim)
+        if (entry.info.embedding_model, entry.info.embedding_dim)
         == (embedding_model, embedding_dim)
         and entry.info.analyzer_version != analyzer_version
     )

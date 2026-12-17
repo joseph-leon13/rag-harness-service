@@ -37,6 +37,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryVectorRepository,
 )
 from rag_harness_service.services.rag import RagService
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, ScriptedChatModel, make_settings
 
 DOC_TEXT = "alpha beta gamma delta"
@@ -176,6 +177,7 @@ def stack_factory() -> StackFactory:
                 reset_timeout_s=settings.breaker_reset_seconds,
             ),
             skills=FileSkillLoader(),
+            policy=default_engine(),
             profile=profile,
         )
         graph = build_graph(deps, saver)

@@ -46,6 +46,7 @@ from rag_harness_service.retrieval.contracts import (
     RetrievalRequest,
     StageTrace,
 )
+from tests.authzhelpers import scope_allowing
 from tests.fakes import make_settings
 
 ALL = frozenset(Classification)
@@ -397,7 +398,7 @@ def test_stage_order_names_every_stage_once():
 
 def test_a_request_carries_the_resolved_config_and_eval_only_switches_default_off():
     request = RetrievalRequest(
-        tenant_id="t", allowed_classifications=ALL, question="q", top_k=5, config=BASELINE_DENSE
+        tenant_id="t", scope=scope_allowing("t", ALL), question="q", top_k=5, config=BASELINE_DENSE
     )
 
     assert (request.capture, request.strict) == (False, False)
@@ -522,14 +523,14 @@ async def test_the_nul_guard_covers_terms_identifiers_and_the_new_arguments():
             analyzer_version="a1-x",
             embedding_model="m",
             query_embedding=(1.0,),
-            allowed_classifications=ALL,
+            scope=scope_allowing("t", ALL),
             top_k=1,
             params=Bm25Params(0.9, 0.4),
         )
     with pytest.raises(UnstorableTextError):
         await repo.list_document_ids("t", after="a\x00")
     with pytest.raises(UnstorableTextError):
-        await repo.get_parent_blocks("t", [("d", "p\x00")], allowed_classifications=ALL)
+        await repo.get_parent_blocks("t", [("d", "p\x00")], scope=scope_allowing("t", ALL))
     assert await repo.count("t") == 0
 
 

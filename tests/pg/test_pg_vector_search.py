@@ -5,6 +5,7 @@ import pytest
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import ChunkRecord
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
+from tests.authzhelpers import scope_allowing
 
 pytestmark = pytest.mark.postgres
 
@@ -38,7 +39,7 @@ async def put(repo, tenant, doc, chunks):
 
 async def search(repo, tenant, query=(1.0, 0.0), allowed=ALL, top_k=10):
     return await repo.search(
-        tenant, query, embedding_model=MODEL, allowed_classifications=allowed, top_k=top_k
+        tenant, query, embedding_model=MODEL, scope=scope_allowing(tenant, allowed), top_k=top_k
     )
 
 

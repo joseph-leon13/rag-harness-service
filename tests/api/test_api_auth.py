@@ -178,10 +178,10 @@ async def test_minted_dev_token_is_accepted_and_carries_the_claims(rig: ApiRig) 
         tenant_id="tenant-z",
         user_id="zed",
         clearance=Classification.CONFIDENTIAL,
-        roles=["admin"],
+        roles=["platform_admin"],
         ttl_seconds=60,
     )
-    # admin role proves the roles claim survived: PUT /flags is admin only.
+    # the platform role proves the roles claim survived: PUT /flags needs it.
     response = await rig.client.put(
         f"{FLAGS_URL}/llm_judge",
         headers={"Authorization": f"Bearer {token}"},

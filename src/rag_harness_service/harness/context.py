@@ -8,6 +8,7 @@ from typing import Any, Final, Protocol
 
 from langchain_core.runnables import RunnableConfig
 
+from rag_harness_service.authz.engine import PolicyEngine
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import InvalidRequestError
 from rag_harness_service.core.resilience import BreakerRegistry
@@ -93,4 +94,5 @@ class HarnessDeps:
     models: ModelProvider
     breakers: BreakerRegistry
     skills: SkillLoader
+    policy: PolicyEngine  # builds every request's VisibilityScope (harness.retrieval only)
     profile: LoadedProfile | None = None

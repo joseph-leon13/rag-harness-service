@@ -43,6 +43,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryJobRepository,
     InMemoryVectorRepository,
 )
+from rag_harness_service.repositories.memory_scope import visible_entries
 from rag_harness_service.retrieval.config import resolve_retrieval_config
 from rag_harness_service.retrieval.contracts import RetrievalRequest
 from rag_harness_service.retrieval.deps import RetrievalDeps
@@ -51,6 +52,7 @@ from rag_harness_service.retrieval.stages.legs import DenseLeg, IdentifierLeg, L
 from rag_harness_service.retrieval.stages.query import QueryStage
 from rag_harness_service.schemas.rag import QueryRequest, ResumeRequest
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import scope_for
 from tests.harness.conftest import Stack
 from tests.retrievalhelpers import tech_profile
 
@@ -411,7 +413,7 @@ async def observe_legs(world: World, question: str, config: Any) -> dict[str, An
     )
     request = RetrievalRequest(
         tenant_id=world.caller.tenant_id,
-        allowed_classifications=world.caller.readable_classifications(),
+        scope=stack.deps.policy.scope_for(world.caller),
         question=question,
         top_k=stack.settings.retrieval_top_k,
         config=config,
@@ -436,7 +438,7 @@ async def observe_legs(world: World, question: str, config: Any) -> dict[str, An
     raw_ids = [raw.doc_id for raw in (*scenario.visible_raw, *scenario.hidden_raw)]
     keys = [(doc_id, "p1") for doc_id in sorted(set(raw_ids))]
     parents = await stack.vectors.get_parent_blocks(
-        world.caller.tenant_id, keys, allowed_classifications=request.allowed_classifications
+        world.caller.tenant_id, keys, scope=request.scope
     )
     observed["repository_reads"] = {
         "parent_blocks": {f"{doc}/{parent}": text for (doc, parent), text in parents.items()},
@@ -444,14 +446,14 @@ async def observe_legs(world: World, question: str, config: Any) -> dict[str, An
             world.caller.tenant_id,
             embedding_model=query.embedding_model,
             embedding_dim=len(query.embedding),
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
         ),
         "stale_analyzer_chunks": await stack.vectors.count_stale_analyzer(
             world.caller.tenant_id,
             analyzer_version=query.analyzer_version,
             embedding_model=query.embedding_model,
             embedding_dim=len(query.embedding),
-            allowed_classifications=request.allowed_classifications,
+            scope=request.scope,
         ),
     }
     return observed
@@ -530,17 +532,11 @@ def dense_ignores_scope(patcher: Any) -> Iterator[None]:
     """Mutant: the in-memory dense search reads every tenant and every classification."""
     original = InMemoryVectorRepository.search
 
-    async def leaky(self, tenant_id, query_embedding, *, allowed_classifications, **kwargs):
+    async def leaky(self, tenant_id, query_embedding, *, scope, **kwargs):
         hits = []
         for tenant in list(self._store):
             hits.extend(
-                await original(
-                    self,
-                    tenant,
-                    query_embedding,
-                    allowed_classifications=frozenset(Classification),
-                    **kwargs,
-                )
+                await original(self, tenant, query_embedding, scope=scope_for(tenant), **kwargs)
             )
         hits.sort(key=lambda hit: (-hit.score, hit.chunk.chunk_id))
         return hits[: kwargs["top_k"]]
@@ -555,15 +551,11 @@ def lexical_legs_ignore_classification(patcher: Any) -> Iterator[None]:
     lexical = InMemoryVectorRepository.search_lexical
     identifiers = InMemoryVectorRepository.search_identifiers
 
-    async def leaky_lexical(self, *args, allowed_classifications, **kwargs):
-        return await lexical(
-            self, *args, allowed_classifications=frozenset(Classification), **kwargs
-        )
+    async def leaky_lexical(self, *args, scope, **kwargs):
+        return await lexical(self, *args, scope=scope_for(scope.tenant_id), **kwargs)
 
-    async def leaky_identifiers(self, *args, allowed_classifications, **kwargs):
-        return await identifiers(
-            self, *args, allowed_classifications=frozenset(Classification), **kwargs
-        )
+    async def leaky_identifiers(self, *args, scope, **kwargs):
+        return await identifiers(self, *args, scope=scope_for(scope.tenant_id), **kwargs)
 
     patcher.setattr(InMemoryVectorRepository, "search_lexical", leaky_lexical)
     patcher.setattr(InMemoryVectorRepository, "search_identifiers", leaky_identifiers)
@@ -576,22 +568,14 @@ def stale_counts_ignore_scope(patcher: Any) -> Iterator[None]:
     analyzer = InMemoryVectorRepository.count_stale_analyzer
     embeddings = InMemoryVectorRepository.count_stale_embeddings
 
-    async def leaky_analyzer(self, tenant_id, *, allowed_classifications, **kwargs):
+    async def leaky_analyzer(self, tenant_id, *, scope, **kwargs):
         return sum(
-            [
-                await analyzer(self, t, allowed_classifications=frozenset(Classification), **kwargs)
-                for t in list(self._store)
-            ]
+            [await analyzer(self, t, scope=scope_for(t), **kwargs) for t in list(self._store)]
         )
 
-    async def leaky_embeddings(self, tenant_id, *, allowed_classifications, **kwargs):
+    async def leaky_embeddings(self, tenant_id, *, scope, **kwargs):
         return sum(
-            [
-                await embeddings(
-                    self, t, allowed_classifications=frozenset(Classification), **kwargs
-                )
-                for t in list(self._store)
-            ]
+            [await embeddings(self, t, scope=scope_for(t), **kwargs) for t in list(self._store)]
         )
 
     patcher.setattr(InMemoryVectorRepository, "count_stale_analyzer", leaky_analyzer)
@@ -604,14 +588,10 @@ def parents_ignore_scope(patcher: Any) -> Iterator[None]:
     """Mutant: the parent-block read ignores classification and tenant."""
     original = InMemoryVectorRepository.get_parent_blocks
 
-    async def leaky(self, tenant_id, keys, *, allowed_classifications):
+    async def leaky(self, tenant_id, keys, *, scope):
         found: dict = {}
         for tenant in list(self._store):
-            found.update(
-                await original(
-                    self, tenant, keys, allowed_classifications=frozenset(Classification)
-                )
-            )
+            found.update(await original(self, tenant, keys, scope=scope_for(tenant)))
         return found
 
     patcher.setattr(InMemoryVectorRepository, "get_parent_blocks", leaky)
@@ -622,17 +602,17 @@ def _widened_statistics(patcher: Any, *, count: bool, frequency: bool) -> None:
     """Install a BM25 mutant whose N and average length (`count`) and/or per-term document
     frequency (`frequency`) are computed over every classification, results still filtered."""
     search = memory_lexical.LexicalIndex.search_lexical
+    repository_search = InMemoryVectorRepository.search_lexical
     real_idf = memory_lexical.idf
     real_term_score = memory_lexical.term_score
     state: dict[str, Any] = {}
 
     def widened(self, tenant_id, entries, terms, *, query_embedding, **kwargs):
         everything = memory_lexical._visible_chunks(
-            entries,
+            state["entries"],
             analyzer_version=kwargs["analyzer_version"],
             embedding_model=kwargs["embedding_model"],
             embedding_dim=len(query_embedding),
-            allowed_classifications=frozenset(Classification),
         )
         postings = self._terms[tenant_id]
         state["n"] = len(everything)
@@ -662,6 +642,13 @@ def _widened_statistics(patcher: Any, *, count: bool, frequency: bool) -> None:
             weight, tf, length, state["avg"] if count else average_length, **kwargs
         )
 
+    async def stash_every_document(self, tenant_id, terms, **kwargs):
+        # the repository filters before the index sees the entries, so the mutant keeps its own
+        # unfiltered copy to compute the widened statistics from
+        state["entries"] = visible_entries(self._store, tenant_id, scope_for(tenant_id))
+        return await repository_search(self, tenant_id, terms, **kwargs)
+
+    patcher.setattr(InMemoryVectorRepository, "search_lexical", stash_every_document)
     patcher.setattr(memory_lexical.LexicalIndex, "search_lexical", widened)
     patcher.setattr(memory_lexical, "idf", idf)
     patcher.setattr(memory_lexical, "term_score", term_score)

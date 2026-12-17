@@ -22,6 +22,7 @@ from rag_harness_service.retrieval.config import RetrievalConfig
 from rag_harness_service.retrieval.contracts import Candidate, RetrievalRequest
 from rag_harness_service.retrieval.stages.filtering import PermissionFilter
 from rag_harness_service.services.document_policy import visible
+from tests.authzhelpers import scope_allowing
 
 LEVELS_LOW_TO_HIGH = ("public", "internal", "confidential", "restricted")
 CALLER_TENANT = "tenant-a"
@@ -149,7 +150,7 @@ def test_verify_stage_agrees_with_the_legacy_copy_on_tenant_and_classification(
     identity = _identity(clearance)
     request = RetrievalRequest(
         tenant_id=identity.tenant_id,
-        allowed_classifications=identity.readable_classifications(),
+        scope=scope_allowing(identity.tenant_id, identity.readable_classifications()),
         question="q",
         top_k=5,
         config=RetrievalConfig(),
