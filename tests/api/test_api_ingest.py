@@ -1,7 +1,7 @@
 """Spec item 10 over HTTP: upload validation, async job lifecycle, tenant-scoped job reads."""
 
-import hashlib
-
+from rag_harness_service.core.security.identity import Classification, Identity
+from rag_harness_service.services.ingestion import content_doc_id
 from tests.api.apihelpers import ApiRig
 from tests.api.conftest import RigFactory
 from tests.fakes import auth_header
@@ -15,8 +15,9 @@ async def test_ingest_returns_202_then_job_completes(rig: ApiRig) -> None:
     assert response.status_code == 202
     accepted = response.json()
     assert accepted["status"] in {"queued", "running", "completed"}
-    # default doc_id is a content hash, never the filename stem
-    assert accepted["doc_id"] == hashlib.sha256(content).hexdigest()[:32]
+    # default doc_id hashes tenant, user and bytes, never the filename stem
+    caller = Identity("tenant-a", "user-1", Classification.INTERNAL)
+    assert accepted["doc_id"] == content_doc_id(caller, content)
     assert accepted["doc_id"] != "fox"
 
     job = await rig.client.get(f"{INGEST}/{accepted['job_id']}", headers=auth_header())
@@ -164,15 +165,16 @@ async def test_overwriting_unreadable_doc_is_409_envelope_without_classification
 async def test_declassifying_by_same_bytes_is_403_for_reader_and_409_for_non_reader(
     rig: ApiRig,
 ) -> None:
-    content = b"identical bytes, default doc id is the content hash"
+    content = b"identical bytes, default doc id is the caller's own hash"
     first = await rig.ingest(content, headers=RESTRICTED_HEADERS, classification="restricted")
     assert first.status_code == 202
+    doc_id = first.json()["doc_id"]
 
     reader = await rig.ingest(content, headers=RESTRICTED_HEADERS, classification="public")
     assert reader.status_code == 403
     assert reader.json()["error"]["code"] == "DECLASSIFICATION_FORBIDDEN"
 
-    outsider = await rig.ingest(content, classification="public")
+    outsider = await rig.ingest(content, classification="public", doc_id=doc_id)
     assert outsider.status_code == 409
     assert outsider.json()["error"]["message"] == "doc_id is not available"
 

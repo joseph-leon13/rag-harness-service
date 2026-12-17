@@ -1,12 +1,14 @@
-"""Document get/delete/reclassify with ownership and clearance policy.
+"""Document get/delete/reclassify with ownership and visibility policy.
 
-Every mutation passes a guard built from services.document_policy, so the policy check runs
-atomically under the repository's per-(tenant, doc_id) write lock against the row it changes.
-A document the caller cannot read is reported exactly like a missing one.
+Reads go through the scoped repository read, so a document the caller cannot read never reaches
+this module. Every mutation passes a guard built from services.document_policy, so the policy
+check runs atomically under the repository's per-(tenant, doc_id) write lock against the row it
+changes. A document the caller cannot read is reported exactly like a missing one: both answers are
+built by `unavailable("document", doc_id)`, the only constructor of that error.
 """
 
-from rag_harness_service.core.config import Settings
-from rag_harness_service.core.exceptions import DocumentNotFoundError, InvalidRequestError
+from rag_harness_service.authz.engine import PolicyEngine
+from rag_harness_service.core.exceptions import InvalidRequestError, unavailable
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import DOC_ID_RE, DocumentInfo
 from rag_harness_service.repositories.base import VectorRepository
@@ -19,20 +21,18 @@ def _validated(doc_id: str) -> str:
     return doc_id
 
 
-def _not_found(doc_id: str) -> DocumentNotFoundError:
-    return DocumentNotFoundError("document not found", details={"doc_id": doc_id})
-
-
 class DocumentService:
-    def __init__(self, *, settings: Settings, vectors: VectorRepository) -> None:
-        self._settings = settings
+    def __init__(self, *, vectors: VectorRepository, policy: PolicyEngine) -> None:
         self._vectors = vectors
+        self._policy = policy
 
     async def get(self, identity: Identity, doc_id: str) -> DocumentInfo:
         """DocumentNotFoundError when absent or not readable (no existence oracle)."""
-        info = await self._vectors.get_document(identity.tenant_id, _validated(doc_id))
-        if info is None or not document_policy.visible(identity, info):
-            raise _not_found(doc_id)
+        info = await self._vectors.get_visible_document(
+            identity.tenant_id, _validated(doc_id), scope=self._policy.scope_for(identity)
+        )
+        if info is None:
+            raise unavailable("document", doc_id)
         return info
 
     async def delete(self, identity: Identity, doc_id: str) -> int:
@@ -40,12 +40,10 @@ class DocumentService:
         removed = await self._vectors.delete_document(
             identity.tenant_id,
             _validated(doc_id),
-            guard=lambda existing: document_policy.check_mutation(
-                identity, existing, admin_role=self._settings.admin_role
-            ),
+            guard=lambda existing: document_policy.check_mutation(self._policy, identity, existing),
         )
         if removed == 0:
-            raise _not_found(doc_id)
+            raise unavailable("document", doc_id)
         return removed
 
     async def reclassify(
@@ -56,9 +54,9 @@ class DocumentService:
             _validated(doc_id),
             classification,
             guard=lambda existing: document_policy.check_reclassify(
-                identity, existing, classification, admin_role=self._settings.admin_role
+                self._policy, identity, existing, classification
             ),
         )
         if updated is None:
-            raise _not_found(doc_id)
+            raise unavailable("document", doc_id)
         return updated

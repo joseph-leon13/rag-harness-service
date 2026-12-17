@@ -56,7 +56,7 @@ from rag_harness_service.retrieval.stages.legs import DenseLeg, IdentifierLeg, L
 from rag_harness_service.retrieval.stages.query import QueryStage
 from rag_harness_service.schemas.rag import QueryRequest, ResumeRequest
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_for
+from tests.authzhelpers import default_engine, scope_for
 from tests.harness.conftest import Stack
 from tests.retrievalhelpers import tech_profile
 
@@ -357,6 +357,7 @@ async def build_world(
     stack = stack_factory(**overrides)
     blobs = InMemoryBlobStore()
     ingestion = IngestionService(
+        policy=default_engine(),
         settings=stack.settings,
         vectors=stack.vectors,
         jobs=InMemoryJobRepository(uploads=blobs),

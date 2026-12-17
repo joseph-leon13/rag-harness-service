@@ -162,7 +162,7 @@ async def test_invalid_lexical_data_is_refused_and_nothing_is_written(repos, cas
     with pytest.raises(ValueError):
         await upsert(repo, "t1", "doc", chunks, **kwargs)
 
-    assert await repo.get_document("t1", "doc") is None
+    assert await repo.get_document_unscoped("t1", "doc") is None
     assert await repo.count("t1") == 0
 
 
@@ -187,7 +187,7 @@ async def test_a_refused_replacement_keeps_the_old_document_untouched(repos):
             chunker_version="c1-new",
         )
 
-    info = await repo.get_document("t1", "doc")
+    info = await repo.get_document_unscoped("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-old")
     assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {
         ("doc", "p1"): "old parent"
@@ -199,7 +199,7 @@ async def test_data_without_a_lexical_stamp_is_valid_and_has_null_stamps(repos):
 
     await upsert(repo, "t1", "plain", [chunk("t1", "plain", 0, analyzer=None)])
 
-    info = await repo.get_document("t1", "plain")
+    info = await repo.get_document_unscoped("t1", "plain")
     assert (info.analyzer_version, info.chunker_version) == (None, None)
 
 
@@ -211,7 +211,7 @@ async def test_the_document_row_carries_both_stamps(repos):
 
     await upsert(repo, "t1", "doc", [chunk("t1", "doc", 0)], chunker_version="c1-abc")
 
-    info = await repo.get_document("t1", "doc")
+    info = await repo.get_document_unscoped("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-abc")
 
 
@@ -228,7 +228,7 @@ async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parent
 
     await repo.reclassify_document("t1", "doc", Classification.CONFIDENTIAL)
 
-    info = await repo.get_document("t1", "doc")
+    info = await repo.get_document_unscoped("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == (AV, "c1-one")
     assert info.classification is Classification.CONFIDENTIAL
     assert await repo.get_parent_blocks("t1", [("doc", "p1")], scope=scope_allowing("t1", ALL)) == {
@@ -242,7 +242,7 @@ async def test_a_replacement_restamps_and_reclassify_keeps_the_stamps_and_parent
         [chunk("t1", "doc", 0, analyzer="a1-newer")],
         chunker_version="c1-two",
     )
-    info = await repo.get_document("t1", "doc")
+    info = await repo.get_document_unscoped("t1", "doc")
     assert (info.analyzer_version, info.chunker_version) == ("a1-newer", "c1-two")
     # the replacement carried no parent blocks: the old ones are gone with the old chunks
     assert (

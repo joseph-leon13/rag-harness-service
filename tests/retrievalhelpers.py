@@ -20,7 +20,7 @@ from rag_harness_service.retrieval.contracts import RetrievalOutcome, RetrievalR
 from rag_harness_service.retrieval.deps import RetrievalDeps
 from rag_harness_service.retrieval.pipeline import run_retrieval
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 TENANT = "svc"
@@ -99,6 +99,7 @@ def build_env(*, with_profile: bool = True, **settings_overrides) -> Env:
     profile = tech_profile() if with_profile else None
     blobs = InMemoryBlobStore()
     ingestion = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=InMemoryJobRepository(uploads=blobs),

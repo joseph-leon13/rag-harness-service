@@ -17,6 +17,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryVectorRepository,
 )
 from rag_harness_service.services.ingestion import IngestionService
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -265,6 +266,7 @@ def ingestion(embeddings: Embeddings, **settings):
     vectors = InMemoryVectorRepository()
     jobs = InMemoryJobRepository()
     service = IngestionService(
+        policy=default_engine(),
         settings=make_settings(chunk_size=100, chunk_overlap=10, embed_batch_size=2, **settings),
         vectors=vectors,
         jobs=jobs,
@@ -338,7 +340,7 @@ async def test_a_malformed_batch_fails_the_job_and_stores_nothing(bad):
     assert failed.status is JobStatus.FAILED
     assert failed.error.startswith("UPSTREAM_MODEL_ERROR: ")
     assert await vectors.count("tenant-a") == 0
-    assert await vectors.get_document("tenant-a", job.doc_id) is None
+    assert await vectors.get_document_unscoped("tenant-a", job.doc_id) is None
 
 
 async def test_a_ragged_batch_with_dimensions_unset_fails_the_job_and_stores_nothing():

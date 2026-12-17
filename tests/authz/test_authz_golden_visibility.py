@@ -13,9 +13,8 @@ appear for anyone in the first. Sixteen principals (clearance x admin role or no
 - API outcomes (status and the full JSON body, `details` included) of GET, PATCH, DELETE and
   re-ingest of every document as every principal, each operation on a freshly seeded app.
 
-The bodies where a hidden document and a missing one differ (DELETE and PATCH) are recorded in the
-separate `known_divergences` section, with a test that they diverge today, so fixing them shows up
-as a deliberate diff of that section alone.
+The hidden-versus-missing pairs for GET, PATCH and DELETE are recorded in the separate
+`known_divergences` section (a test pins that each pair now differs only in the id asked).
 
 A mismatch means visible behavior changed. If that is intended, regenerate with
 `RAG_REGEN_GOLDEN=1` and review the diff by hand.
@@ -42,7 +41,7 @@ from rag_harness_service.retrieval.stages.query import QueryStage
 from tests.api import conftest as api_conftest
 from tests.api.apihelpers import ApiRig
 from tests.api.conftest import RigFactory
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import readable_classifications, scope_allowing
 from tests.fakes import auth_header
 from tests.retrievalhelpers import Env, build_env
 
@@ -229,7 +228,7 @@ def leg_record(candidates: list[Any]) -> dict[str, Any]:
 
 
 async def retrieval_record(env: Env, who: dict[str, Any]) -> dict[str, Any]:
-    allowed = identity_of(who).readable_classifications()
+    allowed = readable_classifications(identity_of(who))
     record: dict[str, Any] = {}
     for question in QUESTIONS:
         request = RetrievalRequest(
@@ -263,7 +262,7 @@ async def retrieval_record(env: Env, who: dict[str, Any]) -> dict[str, Any]:
 
 
 async def parent_and_stale_record(env: Env, who: dict[str, Any]) -> dict[str, Any]:
-    allowed = identity_of(who).readable_classifications()
+    allowed = readable_classifications(identity_of(who))
     request = RetrievalRequest(
         tenant_id=TENANT,
         scope=scope_allowing(TENANT, frozenset(Classification)),
@@ -567,17 +566,17 @@ def test_the_golden_exercises_every_dimension() -> None:
 
 
 @pytest.mark.parametrize("operation", ["PATCH", "DELETE"])
-def test_a_hidden_document_still_answers_differently_from_a_missing_one(operation: str) -> None:
-    """The existing oracle: today the hidden body has empty `details`, the missing one names the
-    document. The fix makes them equal; this test then fails, and the diff of `known_divergences`
-    is the reviewed record of that change."""
+def test_a_hidden_document_answers_like_a_missing_one(operation: str) -> None:
+    """The former oracle is closed: the hidden body used to carry empty `details` while the missing
+    one named the document. Both now come from one constructor and differ only in the id asked."""
     pair = load_golden()["known_divergences"][operation]
+    hidden_id = doc_id_for(Classification.RESTRICTED, "u1")
 
     assert pair["hidden"]["status"] == pair["missing"]["status"] == 404
-    assert pair["hidden"]["body"]["error"]["code"] == pair["missing"]["body"]["error"]["code"]
-    assert pair["hidden"]["body"]["error"]["details"] == {}
+    assert pair["hidden"]["body"]["error"]["details"] == {"doc_id": hidden_id}
     assert pair["missing"]["body"]["error"]["details"] == {"doc_id": MISSING_ID}
-    assert pair["hidden"] != pair["missing"]
+    masked = json.dumps(pair["hidden"]).replace(hidden_id, "<ID>")
+    assert masked == json.dumps(pair["missing"]).replace(MISSING_ID, "<ID>")
 
 
 def test_get_is_the_control_that_does_not_diverge() -> None:

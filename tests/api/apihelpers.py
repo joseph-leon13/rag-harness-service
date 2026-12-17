@@ -39,10 +39,19 @@ class ApiRig:
         filename: str = "doc.txt",
         classification: str = "internal",
         doc_id: str | None = None,
+        department: str | None = None,
+        region: str | None = None,
+        tags: list[str] | None = None,
     ) -> httpx.Response:
-        data = {"classification": classification}
+        data: dict[str, Any] = {"classification": classification}
         if doc_id is not None:
             data["doc_id"] = doc_id
+        if department is not None:
+            data["department"] = department
+        if region is not None:
+            data["region"] = region
+        if tags is not None:
+            data["tags"] = tags
         response = await self.client.post(
             "/api/v1/rag/ingest",
             headers=headers or auth_header(),

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
 
 # Unscoped by design: the write path must see a hidden existing row to guard a replace, and the
-# service's own authority checks (get_document) decide visibility themselves.
+# service's own authority checks (get_document_unscoped) decide visibility themselves.
 _SELECT_DOCUMENT = """
 SELECT tenant_id, doc_id, owner_user_id, classification, source_name, embedding_model,
        embedding_dim, chunk_count, created_at, updated_at, analyzer_version, chunker_version,
@@ -167,7 +167,7 @@ class PostgresVectorRepository(VectorRepository):
             await lexical.insert_index_rows(cur, tenant_id, doc_id, chunks)
         return len(chunks)
 
-    async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
+    async def get_document_unscoped(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
         async with self._db.tenant_tx(tenant_id) as cur:
             await cur.execute(_SELECT_DOCUMENT, (tenant_id, doc_id))
             row = await cur.fetchone()

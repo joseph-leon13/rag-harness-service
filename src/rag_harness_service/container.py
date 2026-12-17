@@ -66,6 +66,7 @@ from rag_harness_service.services.eval import EvalService
 from rag_harness_service.services.feedback import CandidateReviewService, FeedbackService
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.job_maintenance import JobMaintenance
+from rag_harness_service.services.provenance import SourceAuthority
 from rag_harness_service.services.rag import RagService
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ def build_container(
         blobs=repos.blobs,
         models=models,
         breakers=breakers,
+        policy=policy,
         profile=profile,
     )
     return Container(
@@ -176,8 +178,13 @@ def build_container(
         ),
         ingestion=ingestion,
         feedback_service=FeedbackService(traces, feedback),
-        documents=DocumentService(settings=settings, vectors=vectors),
-        review=CandidateReviewService(settings=settings, traces=traces, feedback=feedback),
+        documents=DocumentService(vectors=vectors, policy=policy),
+        review=CandidateReviewService(
+            policy=policy,
+            authority=SourceAuthority(vectors, policy),
+            traces=traces,
+            feedback=feedback,
+        ),
         job_maintenance=JobMaintenance(
             jobs=jobs,
             active_jobs=ingestion.active_job_keys,

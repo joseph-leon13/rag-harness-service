@@ -33,7 +33,6 @@ class StageTimingOut(BaseModel):
     n_in: int
     n_out: int
     skipped: bool = False
-    dropped: dict[str, int] = Field(default_factory=dict)
     error: str | None = None  # exception type name of a failed optional leg; never a message
 
 
@@ -46,7 +45,6 @@ class RetrievalDiagnosticsOut(BaseModel):
     stale_embedding_chunks: int = 0
     stale_analyzer_chunks: int = 0
     degraded_legs: list[str] = Field(default_factory=list)
-    permission_violations: int = 0
 
 
 class QueryResponse(BaseModel):
@@ -102,6 +100,9 @@ class IngestJobResponse(BaseModel):
     doc_id: str
     source_name: str
     classification: Classification
+    department: str | None
+    region: str | None
+    tags: list[str]
     status: JobStatus
     error: str | None
     chunk_count: int | None

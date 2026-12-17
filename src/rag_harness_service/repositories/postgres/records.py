@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from rag_harness_service.core.exceptions import CandidateNotPendingError, FeedbackNotFoundError
+from rag_harness_service.core.exceptions import CandidateNotPendingError, unavailable
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import (
     Episode,
@@ -311,7 +311,7 @@ class PostgresFeedbackRepository(FeedbackRepository):
                     (tenant_id, feedback_id),
                 )
                 if await cur.fetchone() is None:
-                    raise FeedbackNotFoundError("feedback not found")
+                    raise unavailable("feedback", feedback_id)
                 raise CandidateNotPendingError("feedback candidate is not pending review")
             if example is not None:
                 # Same transaction: a duplicate example rolls the state change back too.

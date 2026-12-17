@@ -23,6 +23,7 @@ from rag_harness_service.repositories.postgres.transient import is_transient_dat
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.ingestion_retry import is_transient, retry_delay
 from rag_harness_service.services.job_maintenance import JobMaintenance
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -111,6 +112,7 @@ def _build(embeddings: Embeddings | None = None, *, sleep=None, **settings_overr
     jobs = RecordingJobs()
     vectors = InMemoryVectorRepository()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=jobs,
@@ -407,6 +409,7 @@ def _build_with(vectors, *, sleep, **settings_overrides):
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = RecordingJobs()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=jobs,
@@ -470,6 +473,7 @@ def _durable_service(jobs, blobs, embeddings, *, sleep=None, vectors=None):
     )
     vectors = vectors or InMemoryVectorRepository()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=jobs,
@@ -727,6 +731,7 @@ async def test_a_retry_after_an_open_breaker_waits_for_the_probe_and_completes()
     embeddings = ScriptedEmbeddings("timeout", failures=1)
     vectors = InMemoryVectorRepository()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=InMemoryJobRepository(),

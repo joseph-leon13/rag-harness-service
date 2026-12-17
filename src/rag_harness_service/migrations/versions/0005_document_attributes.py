@@ -17,6 +17,13 @@ CHECK over an array directly (a CHECK cannot hold a subquery); the joined-string
 equivalent: no element is empty or holds a space (so the space-joined string splits back into
 exactly the elements), and every piece then has to match the value rule.
 
+`rag.ingest_uploads` also gets the submitter's own attributes (`submitter_departments`,
+`submitter_regions`, `submitter_tags`, beside `submitter_roles`) and `authority_expires_at`, the
+expiry of the token the upload was accepted under: a resumed job rebuilds its identity from this
+snapshot and is refused past that instant. NULL (a row written before this column) means "no
+recorded expiry". The submitter arrays carry no CHECK, like `submitter_roles`: the identity that
+is rebuilt from them validates every value, and a malformed row is refused.
+
 No new table, policy or grant: `rag_runtime` already holds table-level grants and the
 `tenant_isolation` policy covers every column of the row. Existing rows become unscoped (NULL,
 NULL, empty), which the default policy shows to everyone who passes the clearance rule.
@@ -72,6 +79,23 @@ def upgrade() -> None:
                 op.f(f"{table}_{column}_check"), table, scalar_check(column), schema="rag"
             )
         op.create_check_constraint(op.f(f"{table}_tags_check"), table, tags_check(), schema="rag")
+
+    for name in ("submitter_departments", "submitter_regions", "submitter_tags"):
+        op.add_column(
+            "ingest_uploads",
+            sa.Column(
+                name,
+                postgresql.ARRAY(sa.Text()),
+                nullable=False,
+                server_default=sa.text("'{}'::text[]"),
+            ),
+            schema="rag",
+        )
+    op.add_column(
+        "ingest_uploads",
+        sa.Column("authority_expires_at", sa.DateTime(timezone=True), nullable=True),
+        schema="rag",
+    )
 
 
 def downgrade() -> None:

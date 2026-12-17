@@ -3,6 +3,9 @@ must be classified or this file fails (the gate that stops accumulation bugs by 
 
 import typing
 
+import pytest
+
+from rag_harness_service.core.exceptions import ThreadStaleError
 from rag_harness_service.harness.state import (
     PER_TURN_DEFAULTS,
     THREAD_SCOPED_FIELDS,
@@ -86,18 +89,19 @@ async def test_second_turn_holds_no_first_turn_values_while_messages_accumulate(
     assert [type(m).__name__ for m in values["messages"]] == ["HumanMessage", "AIMessage"] * 2
 
 
-async def test_insufficient_second_turn_does_not_inherit_first_turn_retrieval(stack_factory):
+async def test_a_second_turn_never_inherits_the_first_turns_retrieval_it_is_refused_instead(
+    stack_factory,
+):
     stack = stack_factory()
     await stack.seed("doc-a", DOC_TEXT)
     identity = make_identity()
     await stack.service.query(
         identity, QueryRequest(question=HIGH_CONFIDENCE_QUESTION, thread_id="t1")
     )
-    # Remove the document so turn two retrieves nothing: stale `retrieved` would show here.
+    # Remove the document: the thread was built from a source that no longer exists, so a
+    # second turn is a stale thread (409), not an answer assembled from stored retrieval.
     await stack.vectors.delete_document("tenant-a", "doc-a")
-    second = await stack.service.query(
-        identity, QueryRequest(question=HIGH_CONFIDENCE_QUESTION, thread_id="t1")
-    )
-    assert second.retrieved_doc_ids == []
-    assert second.execution_modes == ["retrieval_empty", "insufficient_context"]
-    assert second.citations == []
+    with pytest.raises(ThreadStaleError):
+        await stack.service.query(
+            identity, QueryRequest(question=HIGH_CONFIDENCE_QUESTION, thread_id="t1")
+        )

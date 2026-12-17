@@ -243,6 +243,16 @@ ingest_uploads = sa.Table(
         "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
     ),
     *_attribute_columns(),
+    *(
+        sa.Column(
+            name,
+            postgresql.ARRAY(sa.Text()),
+            nullable=False,
+            server_default=sa.text("'{}'::text[]"),
+        )
+        for name in ("submitter_departments", "submitter_regions", "submitter_tags")
+    ),
+    sa.Column("authority_expires_at", sa.DateTime(timezone=True), nullable=True),
     sa.PrimaryKeyConstraint("tenant_id", "job_id", name="ingest_uploads_pkey"),
     sa.ForeignKeyConstraint(
         ["tenant_id", "job_id"],

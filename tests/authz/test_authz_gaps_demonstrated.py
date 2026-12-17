@@ -1,20 +1,15 @@
-"""Authorization gaps, demonstrated through the public API on the memory backend.
+"""Authorization gaps that once leaked, pinned closed through the public API on the memory backend.
 
-Each `xfail(strict=True)` test asserts the DESIRED behaviour, fails today for the stated reason, and
-becomes a normal test in the change that closes the gap (strict: an unexpected pass is an error, so
-nobody forgets to remove the marker). Three kinds of case sit around them:
-
-- tests that pin today's behaviour on purpose and are labelled as such (they must be rewritten when
-  the gap closes);
-- a documented accepted residual (an explicit document id still reveals existence with a 409);
-- one gap that cannot be driven without a clock seam in the source, kept as a skip with the reason.
+Each test started as a strict-xfail asserting the desired behaviour, and became a normal test in the
+change that closed its gap. One case is a documented accepted residual: an explicit document id
+still reveals that it is taken, with a 409.
 
 The gaps ("stale authority" = state stored under old authority and served under new):
-- a stored thread keeps serving text from documents the caller can no longer read;
-- the review queue authorizes from one turn's denormalised classification;
-- a hidden document and a missing one differ in their error bodies;
-- re-ingest and default ids reveal that a hidden document exists;
-- any tenant admin can change process-global flags (closed: only a platform role may).
+- a stored thread kept serving text from documents the caller could no longer read;
+- the review queue authorized from one turn's denormalised classification;
+- a hidden document and a missing one differed in their error bodies;
+- default ids revealed that a hidden document with the same bytes exists;
+- any tenant admin could change process-global flags (now only a platform role may).
 """
 
 from datetime import UTC, datetime
@@ -52,10 +47,6 @@ LEAKY_DOC = b"quarterly budget forecast lists restricted revenue figures"
 LEAKY_QUESTION = "what does quarterly budget forecast list"
 PLAIN_DOC = b"vacation policy grants twenty five days of leave"
 PLAIN_QUESTION = "how many days of leave does vacation policy grant"
-
-
-def gap(reason: str):
-    return pytest.mark.xfail(strict=True, reason=reason)
 
 
 def _text(message: BaseMessage) -> str:
@@ -115,15 +106,9 @@ def assert_thread_stale(response) -> None:
 
 # --- resuming an awaiting thread ------------------------------------------------------
 
-STALE_RESUME = (
-    "resume answers from the chunks stored in the checkpoint, so it returns 200 under authority "
-    "the caller no longer holds instead of 409 THREAD_STALE"
-)
-
 
 @pytest.mark.parametrize("approved", [True, False], ids=["approve", "decline"])
 @pytest.mark.parametrize("how", ["reclassified", "deleted"])
-@gap(STALE_RESUME)
 async def test_resume_after_the_source_became_unreadable_is_a_stale_thread(
     rig: ApiRig, how: str, approved: bool
 ) -> None:
@@ -145,7 +130,6 @@ async def test_resume_after_the_source_became_unreadable_is_a_stale_thread(
 
 
 @pytest.mark.parametrize("how", ["reclassified", "deleted"])
-@gap("replay re-runs synthesize on the stored chunks and answers 200 instead of 409 THREAD_STALE")
 async def test_replay_into_synthesize_after_the_source_became_unreadable_is_stale(
     rig: ApiRig, how: str
 ) -> None:
@@ -165,7 +149,6 @@ async def test_replay_into_synthesize_after_the_source_became_unreadable_is_stal
 
 
 @pytest.mark.parametrize("how", ["reclassified", "deleted"])
-@gap("replay into approval re-issues the stored snippets (200 awaiting_approval), not 409")
 async def test_replay_into_approval_after_the_source_became_unreadable_is_stale(
     rig: ApiRig, how: str
 ) -> None:
@@ -205,7 +188,6 @@ async def _thread_with_history_from_a_document_that_then_became_unreadable(
 
 
 @pytest.mark.parametrize("how", ["reclassified", "deleted"])
-@gap("a new turn is answered (200) on a thread whose history cites a document now unreadable")
 async def test_new_query_on_a_thread_whose_history_cites_an_unreadable_document_is_stale(
     make_rig, how: str
 ) -> None:
@@ -216,23 +198,6 @@ async def test_new_query_on_a_thread_whose_history_cites_an_unreadable_document_
     second = await ask(rig, PLAIN_QUESTION, "stale-history", **OWNER_LOW)
 
     assert_thread_stale(second)
-
-
-async def test_today_the_prior_answer_text_reaches_the_model_prompt(make_rig) -> None:
-    """Pins TODAY's behaviour: after the source became unreadable, the earlier answer (written from
-    that source) is still sent to the chat model as history on the next turn. When the gap closes
-    this test is replaced by the stale-thread assertion above."""
-    rig, chat, _ = await _thread_with_history_from_a_document_that_then_became_unreadable(
-        make_rig, "reclassified"
-    )
-    calls_before = len(chat.calls)
-
-    second = await ask(rig, PLAIN_QUESTION, "stale-history", **OWNER_LOW)
-
-    assert second.status_code == 200, second.text
-    prompts = chat.calls[calls_before:]
-    assert prompts, "the second turn must have reached the chat model"
-    assert any(LEAK_MARKER in _text(message) for call in prompts for message in call)
 
 
 # --- the review queue judges one turn's stored classification --------------------------
@@ -274,7 +239,6 @@ async def _assert_hidden_from_internal_but_not_restricted(rig: ApiRig, feedback_
     assert decision.status_code == 404, decision.text
 
 
-@gap("the queue judges the latest turn's own classification and ignores earlier cited sources")
 async def test_review_hides_a_candidate_when_an_earlier_turn_of_its_thread_cited_an_unreadable_doc(
     rig: ApiRig,
 ) -> None:
@@ -303,9 +267,6 @@ async def test_review_hides_a_candidate_when_an_earlier_turn_of_its_thread_cited
     await _assert_hidden_from_internal_but_not_restricted(rig, feedback_id)
 
 
-@gap(
-    "the queue trusts the classification copied into the trace, which does not follow a reclassify"
-)
 async def test_review_hides_a_candidate_whose_source_was_reclassified_up_after_the_trace(
     rig: ApiRig,
 ) -> None:
@@ -322,12 +283,8 @@ async def test_review_hides_a_candidate_whose_source_was_reclassified_up_after_t
 # --- a resumed ingest job after the submitter's token expired --------------------------
 
 
-@pytest.mark.skip(
-    reason="cannot be driven without a source change: the stored upload keeps only clearance and "
-    "roles (no token expiry), and the ingestion service has no clock seam to advance"
-)
-async def test_resumed_ingest_job_after_the_token_expired_is_refused() -> None:
-    raise AssertionError("see the skip reason")
+# The resumed-ingest-after-expiry gap is closed and covered with a clock seam in
+# tests/authz/test_authz_ingest_authority.py.
 
 
 # --- DELETE and PATCH: a hidden document answers like a missing one -----------------------
@@ -352,7 +309,6 @@ def _normalised(response, doc_id: str, other_id: str) -> tuple[int, dict]:
 
 
 @pytest.mark.parametrize("method", ["delete", "patch"])
-@gap("hidden returns `details: {}` while missing returns `details: {doc_id: ...}`")
 async def test_hidden_and_missing_documents_return_the_same_body_on_delete_and_patch(
     rig: ApiRig, method: str
 ) -> None:
@@ -378,20 +334,20 @@ async def _async_conflict_text(rig: ApiRig, doc_id: str) -> str:
     """Drive the job's own replace guard. The submit-time pre-check is made to see 'no document'
     once, which is exactly what a concurrent writer racing the pre-check produces."""
     vectors = rig.container.vectors
-    real_get = vectors.get_document
+    real_get = vectors.get_document_unscoped
     calls = {"n": 0}
 
     async def get_document_once_missing(tenant_id: str, wanted: str):
         calls["n"] += 1
         return None if calls["n"] == 1 else await real_get(tenant_id, wanted)
 
-    vectors.get_document = get_document_once_missing  # type: ignore[method-assign]
+    vectors.get_document_unscoped = get_document_once_missing  # type: ignore[method-assign]
     try:
         response = await rig.ingest(
             b"other bytes", headers=auth_header(user_id="alice"), doc_id=doc_id
         )
     finally:
-        vectors.get_document = real_get  # type: ignore[method-assign]
+        vectors.get_document_unscoped = real_get  # type: ignore[method-assign]
     assert response.status_code == 202, response.text
     job = await rig.client.get(
         f"{API}/rag/ingest/{response.json()['job_id']}", headers=auth_header(user_id="alice")
@@ -425,7 +381,6 @@ async def test_explicit_id_reuse_still_returns_409_accepted_residual(rig: ApiRig
 # --- the default doc id must not confirm a file the caller cannot read -----------------
 
 
-@gap("the default doc_id is a content hash, identical for the same bytes from any user")
 async def test_default_doc_id_of_the_same_bytes_differs_between_two_users_of_one_tenant(
     rig: ApiRig,
 ) -> None:
@@ -450,7 +405,6 @@ async def test_tenant_admin_cannot_toggle_a_global_flag(rig: ApiRig) -> None:
     assert response.json()["error"]["code"] == "FORBIDDEN"
 
 
-@gap("a lower-clearance caller is refused (409) on bytes a restricted user uploaded")
 async def test_default_doc_id_does_not_reveal_a_file_the_caller_cannot_read(rig: ApiRig) -> None:
     carol = auth_header(user_id="carol", clearance="restricted")
     restricted = await rig.ingest(HIGH_CONFIDENCE_DOC, headers=carol, classification="restricted")

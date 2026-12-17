@@ -77,6 +77,9 @@ async def test_get_returns_the_document_without_any_owner_id(rig: ApiRig) -> Non
         "doc_id",
         "source_name",
         "classification",
+        "department",
+        "region",
+        "tags",
         "chunk_count",
         "embedding_model",
         "created_at",
@@ -233,7 +236,7 @@ async def test_non_admin_owner_lowering_is_403_and_nothing_changes(rig: ApiRig) 
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "DECLASSIFICATION_FORBIDDEN"
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.classification.value == "restricted"
     assert await retrieved(rig, ALICE) == []
 
@@ -247,7 +250,7 @@ async def test_non_owner_reclassify_is_403(rig: ApiRig) -> None:
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "DOCUMENT_OWNER_REQUIRED"
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.classification.value == "internal"
 
 
@@ -274,7 +277,7 @@ async def test_reclassify_of_unreadable_or_missing_is_the_same_404(rig: ApiRig) 
 
     assert hidden.status_code == 404
     assert error_shape(hidden) == error_shape(missing)
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.classification.value == "restricted"
 
 
@@ -286,7 +289,7 @@ async def test_cross_tenant_reclassify_is_404(rig: ApiRig) -> None:
     )
 
     assert response.status_code == 404
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.classification.value == "internal"
 
 
@@ -299,17 +302,17 @@ async def test_invalid_reclassify_bodies_are_422(rig: ApiRig, body: dict) -> Non
     response = await rig.client.patch(f"{DOCS}/{doc_id}", headers=ALICE, json=body)
 
     assert response.status_code == 422
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.classification.value == "internal"
 
 
 # --- ingest policy over HTTP -------------------------------------------------------------
 
 
-async def test_non_owner_reingest_of_identical_bytes_is_403(rig: ApiRig) -> None:
-    await seed(rig)
+async def test_non_owner_reingest_under_the_same_doc_id_is_403(rig: ApiRig) -> None:
+    doc_id = await seed(rig)
 
-    response = await rig.ingest(CONTENT, headers=DAVE)
+    response = await rig.ingest(CONTENT, headers=DAVE, doc_id=doc_id)
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "DOCUMENT_OWNER_REQUIRED"
@@ -320,7 +323,7 @@ async def test_owner_and_admin_may_reingest(rig: ApiRig) -> None:
 
     assert (await rig.ingest(CONTENT, headers=ALICE)).status_code == 202
     assert (await rig.ingest(CONTENT, headers=ADMIN)).status_code == 202
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info.owner_user_id == "alice"
 
 

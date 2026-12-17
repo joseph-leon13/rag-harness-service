@@ -11,6 +11,9 @@ class DocumentResponse(BaseModel):
     doc_id: str
     source_name: str
     classification: Classification
+    department: str | None
+    region: str | None
+    tags: list[str]
     chunk_count: int
     embedding_model: str
     created_at: datetime

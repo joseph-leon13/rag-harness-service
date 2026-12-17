@@ -37,10 +37,9 @@ ROUTE_ACTIONS: dict[tuple[str, str], Action] = {
     ("PUT", f"{P}/flags/{{name}}"): Action.FLAGS_WRITE,
 }
 ROLES = ("reader", "editor", "auditor", "admin", "platform_admin", "none")
-# (role, operation) pairs the route lets through but a service still refuses with its own 403:
-# the review service checks the admin claim itself, so an auditor is refused after the route
-# allows it. The services' own migration to the engine removes this entry.
-SERVICE_REFUSALS = {("auditor", ("GET", f"{P}/feedback/candidates"))}
+# (role, operation) pairs the route lets through but a service still refuses with its own 403.
+# Empty: every service now asks the policy engine the same question the route does.
+SERVICE_REFUSALS: set[tuple[str, tuple[str, str]]] = set()
 
 ENGINE = PolicyEngine(load_policy("builtin:default"))
 

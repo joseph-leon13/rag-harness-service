@@ -161,8 +161,8 @@ CASES: list[tuple[str, Call]] = [
     ("vectors.upsert.source_name", vectors_upsert([chunk()], source_name=BAD)),
     ("vectors.upsert.owner", vectors_upsert([chunk()], owner_user_id=BAD)),
     ("vectors.upsert.doc_id", vectors_upsert([chunk(doc_id=BAD)], doc_id=BAD)),
-    ("vectors.get_document.doc_id", lambda r: r.vectors.get_document("t1", BAD)),
-    ("vectors.get_document.tenant", lambda r: r.vectors.get_document(BAD, "d1")),
+    ("vectors.get_document.doc_id", lambda r: r.vectors.get_document_unscoped("t1", BAD)),
+    ("vectors.get_document.tenant", lambda r: r.vectors.get_document_unscoped(BAD, "d1")),
     (
         "vectors.get_document_classification",
         lambda r: r.vectors.get_document_classification("t1", BAD),
@@ -317,7 +317,7 @@ async def test_a_rejected_upsert_leaves_no_document_and_no_chunks(repos) -> None
             "t1", "d1", chunks, owner_user_id="owner", source_name="a.txt"
         )
 
-    assert await repos.vectors.get_document("t1", "d1") is None
+    assert await repos.vectors.get_document_unscoped("t1", "d1") is None
     assert await repos.vectors.count("t1") == 0
 
 
@@ -331,7 +331,7 @@ async def test_a_rejected_replacement_keeps_the_previous_version(repos) -> None:
             "t1", "d1", [chunk(text=BAD)], owner_user_id="owner", source_name="b.txt"
         )
 
-    info = await repos.vectors.get_document("t1", "d1")
+    info = await repos.vectors.get_document_unscoped("t1", "d1")
     assert info is not None and info.source_name == "a.txt" and info.chunk_count == 1
 
 
@@ -394,7 +394,7 @@ async def test_other_control_characters_and_a_literal_backslash_u0000_still_roun
         "t1", (1.0, 0.0), embedding_model="m1", scope=scope_allowing("t1", ALL), top_k=1
     )
     assert hits[0].chunk.text == awkward and dict(hits[0].chunk.metadata) == {awkward: awkward}
-    assert (await repos.vectors.get_document("t1", "d1")).source_name == awkward
+    assert (await repos.vectors.get_document_unscoped("t1", "d1")).source_name == awkward
     stored_trace = await repos.traces.get("t1", "tr1")
     assert (stored_trace.question, stored_trace.answer) == (awkward, awkward)
     stored_feedback = await repos.feedback.get("t1", "f1")

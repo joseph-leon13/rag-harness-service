@@ -27,19 +27,23 @@ class ScriptedGraph:
             raise self.then
 
 
-def stream(stack, graph):
+async def stream(stack, graph):
     stack.service._graph = graph
-    return stack.service._astream(None, {}, make_identity(), thread_id="t", trace_id="trace-1")
+    identity = make_identity()
+    grant = await stack.service._authorize_continuation(identity, "t", None)
+    return stack.service._astream(
+        None, {}, identity, grant=grant, thread_id="t", trace_id="trace-1"
+    )
 
 
 async def test_items_then_end_are_delivered_in_order(stack_factory):
-    agen = stream(stack_factory(), ScriptedGraph([("updates", 1), ("updates", 2)]))
+    agen = await stream(stack_factory(), ScriptedGraph([("updates", 1), ("updates", 2)]))
 
     assert [item async for item in agen] == [("updates", 1), ("updates", 2)]
 
 
 async def test_a_graph_error_reaches_the_consumer_as_that_error(stack_factory):
-    agen = stream(stack_factory(), ScriptedGraph([("updates", 1)], then=ValueError("boom")))
+    agen = await stream(stack_factory(), ScriptedGraph([("updates", 1)], then=ValueError("boom")))
 
     assert await anext(agen) == ("updates", 1)
     with pytest.raises(ValueError, match="boom"):
@@ -49,7 +53,9 @@ async def test_a_graph_error_reaches_the_consumer_as_that_error(stack_factory):
 async def test_a_cancelled_producer_ends_the_stream_instead_of_hanging_the_consumer(
     stack_factory,
 ):
-    agen = stream(stack_factory(), ScriptedGraph([("updates", 1)], then=asyncio.CancelledError()))
+    agen = await stream(
+        stack_factory(), ScriptedGraph([("updates", 1)], then=asyncio.CancelledError())
+    )
 
     assert await anext(agen) == ("updates", 1)
     with pytest.raises(ServiceError, match="ended unexpectedly"):
@@ -57,7 +63,7 @@ async def test_a_cancelled_producer_ends_the_stream_instead_of_hanging_the_consu
 
 
 async def test_a_producer_cancelled_before_its_first_item_does_not_hang_either(stack_factory):
-    agen = stream(stack_factory(), ScriptedGraph([], then=asyncio.CancelledError()))
+    agen = await stream(stack_factory(), ScriptedGraph([], then=asyncio.CancelledError()))
 
     with pytest.raises(ServiceError, match="ended unexpectedly"):
         await asyncio.wait_for(anext(agen), 2)
@@ -65,7 +71,7 @@ async def test_a_producer_cancelled_before_its_first_item_does_not_hang_either(s
 
 async def test_the_producer_cannot_run_far_ahead_of_a_slow_consumer(stack_factory):
     graph = ScriptedGraph([("updates", i) for i in range(50)])
-    agen = stream(stack_factory(), graph)
+    agen = await stream(stack_factory(), graph)
 
     await anext(agen)
     await asyncio.sleep(0.05)  # a slow consumer: the producer keeps going while it can
@@ -76,7 +82,7 @@ async def test_the_producer_cannot_run_far_ahead_of_a_slow_consumer(stack_factor
 
 async def test_closing_the_stream_ends_the_producer_before_aclose_returns(stack_factory):
     graph = ScriptedGraph([("updates", i) for i in range(50)])
-    agen = stream(stack_factory(), graph)
+    agen = await stream(stack_factory(), graph)
     await anext(agen)
 
     await agen.aclose()

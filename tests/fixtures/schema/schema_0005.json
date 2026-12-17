@@ -1939,6 +1939,46 @@
             "not_null": true,
             "position": 12,
             "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "submitter_departments",
+            "not_null": true,
+            "position": 13,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "submitter_regions",
+            "not_null": true,
+            "position": 14,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "submitter_tags",
+            "not_null": true,
+            "position": 15,
+            "type": "text[]"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "authority_expires_at",
+            "not_null": false,
+            "position": 16,
+            "type": "timestamp with time zone"
           }
         ],
         "constraints": {

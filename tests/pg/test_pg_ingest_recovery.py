@@ -14,6 +14,7 @@ from rag_harness_service.repositories.postgres.uploads import PostgresBlobStore
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from rag_harness_service.services.ingestion import IngestionService
 from rag_harness_service.services.job_maintenance import JobMaintenance
+from tests.authzhelpers import default_engine
 from tests.data.test_data_ingestion_service import FakeBreakers
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 from tests.pgtest import PgUrls
@@ -55,6 +56,7 @@ def make_upload(job_id: str, tenant: str = "tenant-a", content: bytes = TEXT) ->
 def build_service(pg_db: PostgresDatabase) -> IngestionService:
     settings = make_settings(chunk_size=200, chunk_overlap=20)
     return IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=PostgresVectorRepository(pg_db),
         jobs=PostgresJobRepository(pg_db),

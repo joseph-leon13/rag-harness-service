@@ -90,7 +90,9 @@ class RetrievalDiagnostics:
 
     def to_public(self) -> dict[str, Any]:
         """Lists/dicts/str/int/float/bool ONLY (strict-msgpack checkpoint, trace jsonb, API).
-        Never includes `captured` or any chunk or query text."""
+        Never includes `captured` or any chunk or query text. `permission_violations` and each
+        stage's `dropped` counts stay internal (a log line and a metric): a response that counted
+        hidden candidates would confirm one if a leg ever leaked."""
         return {
             "config_hash": self.config_hash,
             "total_ms": round(self.total_ms, 3),
@@ -102,14 +104,12 @@ class RetrievalDiagnostics:
                     "n_out": trace.n_out,
                     "skipped": trace.skipped,
                     "error": trace.error,
-                    "dropped": {str(name): int(count) for name, count in trace.dropped.items()},
                 }
                 for trace in self.stages
             ],
             "stale_embedding_chunks": self.stale_embedding_chunks,
             "stale_analyzer_chunks": self.stale_analyzer_chunks,
             "degraded_legs": list(self.degraded_legs),
-            "permission_violations": self.permission_violations,
         }
 
 

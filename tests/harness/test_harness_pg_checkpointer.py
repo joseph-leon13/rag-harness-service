@@ -109,6 +109,7 @@ async def test_interrupted_thread_resumes_after_the_factory_is_closed_and_reopen
     async with open_saver(pg_clean) as second_saver:
         assert second_saver is not first_saver
         second = stack_factory(hitl=True, saver=second_saver)
+        await second.seed("doc-a", DOC_TEXT)  # the new process's own index: the sources must exist
         resumed = await second.service.resume(identity, "t1", ResumeRequest(approved=True))
         assert resumed.status is TurnStatus.ANSWERED
         assert resumed.answer

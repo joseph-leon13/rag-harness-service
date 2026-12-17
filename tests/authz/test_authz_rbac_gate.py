@@ -2,9 +2,8 @@
 
 Static: no code outside `authz/` compares a role by hand (`identity.has_role(...)`), and nothing in
 the HTTP layer or the flag store reads the configured admin-claim name. What a caller may DO is
-decided by `PolicyEngine.allows/require` and nothing else. The two services that still check the
-admin claim themselves (document ownership override, review queue) are listed with their exact
-call counts; the list may shrink but never grow.
+decided by `PolicyEngine.allows/require` and nothing else. No service checks the admin claim
+itself any more; `HAS_ROLE_ALLOWED` stays as an exact table so a new exception is a visible diff.
 
 Behavioural: with a policy whose only role (`probe`) holds no action and which has no default role,
 every operation that requires authentication must answer 403 to a `probe` token. A route added
@@ -25,13 +24,9 @@ from tests.fakes import auth_header
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "rag_harness_service"
 
-# Call sites of `.has_role(` outside authz/, per file. These are the service-level checks kept as
-# a second line of defence behind the route's `require_action`; they move into the engine with the
-# services' own migration, and this table must shrink with them.
-HAS_ROLE_ALLOWED = {
-    "services/document_policy.py": 2,
-    "services/feedback.py": 1,
-}
+# Call sites of `.has_role(` outside authz/, per file. Every service now decides through the policy
+# engine, so the table is empty: a hand-written role check anywhere fails the gate.
+HAS_ROLE_ALLOWED: dict[str, int] = {}
 # Directories where the configured admin-claim name must not be read at all.
 ADMIN_CLAIM_FREE = ("api", "core/flags.py")
 

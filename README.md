@@ -31,7 +31,7 @@ What is built today, and what is planned:
 | OpenTelemetry traces and metrics, with a collector, trace viewer and metrics store in Compose | Built |
 | Hybrid (BM25 + dense) retrieval, measured before and after on SciFact (see "Results") | Built, on by default |
 | Published BEIR results across more datasets, with cloud models | Planned |
-| Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Planned |
+| Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Built; quality and latency measurements and the design record still to come |
 
 ### Architecture
 
@@ -76,8 +76,12 @@ sequenceDiagram
 Every database access runs inside one transaction helper that sets the tenant for row-level
 security, so the database itself refuses rows from another tenant even if application code is
 wrong. Clearance and ownership are applied in the same query, before ranking, so a document the
-caller cannot read never reaches a score, a count or a citation. Another tenant's thread or
-document returns the same `404` as one that does not exist.
+caller cannot read never reaches a score, a count or a citation. Another tenant's thread, job or
+document returns the same `404` as one that does not exist. Inside a tenant, a document the caller
+may not read, another user's thread and a review candidate whose sources the caller may not read
+are byte-identical to a missing one too (status, headers and body; a test enumerates every
+id-bearing operation). The exception is job status: any user of a tenant who holds a job id can
+read it (see "Authorization gaps").
 
 ### Where this is going
 
@@ -340,11 +344,12 @@ the same tenant RLS) before the service replies 202, and deleted when the job co
 A job whose lease is at least `INGEST_JOB_LEASE_SECONDS` stale (the process died, or shut down
 mid-job: shutdown no longer fails jobs) is claimed by the next start or another replica and
 resumed from the stored bytes, at most `INGEST_MAX_RECOVERIES` times, `INGEST_RECOVERY_BATCH` per
-pass. The resumed job runs with the submitter's clearance and roles as of submit time. Only a job
-without stored bytes, or one that has used its recoveries, is marked failed
+pass. The resumed job runs with the submitter's clearance, roles and attributes as of submit time,
+bounded by the submitting token's expiry: a resume past it is refused (`INGEST_AUTHORITY_EXPIRED`)
+and its stored bytes are dropped. Only a job without stored bytes, or one that has used its recoveries, is marked failed
 (`INGEST_INTERRUPTED`, once 1.5 times the lease has passed, so a job that turns stale while a pass
 is resuming others is claimed next time rather than failed); the client then resubmits, which is
-idempotent for the default content-hash `doc_id`.
+idempotent for the default `doc_id` (a hash of tenant, user and the bytes).
 
 **Retry.** Within one run, a transient failure re-runs the whole job, up to
 `INGEST_RETRY_MAX_ATTEMPTS` attempts with exponential backoff and jitter
@@ -386,10 +391,9 @@ headers; those come from the token claims: `sub` (user), `tenant_id`, `clearance
 classification: `public < internal < confidential < restricted`), `roles` (list) and `exp`.
 Optional attribute claims: `department` and `region` (a string or a list of strings) and `tags`
 (a list). Each value must match `^[a-z0-9][a-z0-9._-]{0,63}$`, at most 32 per claim; anything
-malformed is `401`. Documents can carry the same three attributes; visibility is enforced the
-same way on both backends by the policy (`AUTHZ_POLICY`), and an attribute-free document is
-visible exactly as before. The ingest API does not set document attributes yet, so today every
-ingested document is attribute-free.
+malformed is `401`. Documents and ingest jobs carry the same three attributes; visibility is
+enforced the same way on both backends by the policy (`AUTHZ_POLICY`), and an attribute-free
+document is visible exactly as before. The ingest form sets them (see "API").
 A missing or invalid token is `401` with `WWW-Authenticate: Bearer`.
 
 Mint a development token (refuses outside `ENVIRONMENT=development`; reads `JWT_SECRET` from the
@@ -415,8 +419,8 @@ built-in `builtin:default`):
 | --- | --- |
 | `reader` | Query, stream, resume, rewind, list checkpoints, read documents, submit feedback, read flags. |
 | `editor` | Everything `reader` can, plus ingest, job status, and reclassify or delete documents (ownership still applies). |
-| `auditor` | Everything `reader` can, plus listing the review queue (read-only governance). Known gap: the review service still requires the admin claim, so an auditor's `GET /feedback/candidates` is still refused with `403` until that check moves to the policy. |
-| `admin` (the claim name is `ADMIN_ROLE`) | Everything `editor` can, plus `POST /evals/run`, the review routes (`GET /feedback/candidates`, `POST /feedback/candidates/{id}/review`), and replacing, deleting or reclassifying other users' documents, never beyond the admin's own clearance. All within the admin's own tenant. |
+| `auditor` | Everything `reader` can, plus listing the review queue (read-only governance); deciding needs `admin`. |
+| `admin` (the claim name is `ADMIN_ROLE`) | Everything `editor` can, plus `POST /evals/run`, the review routes (`GET /feedback/candidates`, `POST /feedback/candidates/{id}/review`), and replacing, deleting or reclassifying other users' documents, never beyond the admin's own clearance, and `document.widen` (below). All within the admin's own tenant. |
 | `platform_admin` | Operator role: read and toggle feature flags (`PUT /flags/{name}`) and nothing else. |
 
 A token with no recognised role is treated as `editor` (the behaviour before roles existed). A
@@ -440,22 +444,37 @@ failures are a `500` with no stack trace.
 | `POST /rag/threads/{id}/resume` | Approve, decline or edit a question awaiting low-confidence review. |
 | `POST /rag/threads/{id}/rewind` | Replay a checkpoint, or fork it with a new question. |
 | `GET /rag/threads/{id}/checkpoints` | Checkpoint history, newest first. |
-| `POST /rag/ingest` | Multipart upload (`file`, `classification`, optional `doc_id`). `202` with a job id. |
+| `POST /rag/ingest` | Multipart upload (`file`, `classification`, optional `doc_id`, `department`, `region`, repeated `tags`). `202` with a job id. Attributes are validated like the token claims; malformed is `422`. |
 | `GET /rag/ingest/{job_id}` | Job status: `queued`, `running`, `failed`, `completed`. |
 | `GET /rag/documents/{doc_id}` | A document the caller may read. `404` if absent or unreadable. |
 | `PATCH /rag/documents/{doc_id}` | Reclassify. Owner or admin; lowering needs admin. Clearance still applies. |
 | `DELETE /rag/documents/{doc_id}` | Delete (`204`). Owner or admin. |
 | `POST /feedback` | Rate an answer; a corrected answer becomes a `pending_review` candidate. |
-| `GET /feedback/candidates` | Admin (an auditor is meant to be allowed; see roles). Pending eval candidates in the admin's tenant that they may read. |
+| `GET /feedback/candidates` | Admin or auditor. Pending eval candidates in the caller's tenant whose thread sources the caller may read now. |
 | `POST /feedback/candidates/{id}/review` | Admin. Approve (adds an eval example) or reject; once only. |
 | `POST /evals/run` | Admin. Retrieval metrics and an optional LLM judge. |
 | `GET /flags` | Current feature flags (needs `flags.read`: any role, including `platform_admin`). |
 | `PUT /flags/{name}` | `platform_admin` only. Toggle an allowlisted flag. |
 
+Write rule: a caller may only write what it can read (classification, department, region, tags
+within its own scope). Widening an existing document (a lower classification, a dropped or changed
+department or region, a removed gate tag) needs the admin's `document.widen` action. The default
+`doc_id` derives from tenant, user and the bytes; an explicit `doc_id` that is taken answers `409`.
+
 Threads are bound to the (tenant, user) pair: the internal key is
 `tenant:sha256(user_id)[:16]:thread_id`. Another tenant's thread, or another user's thread in the
 same tenant, is a `404`, exactly like a thread that does not exist, and the same external
 `thread_id` used by two users is two separate threads. Responses always carry the external id.
+
+Chunks are re-retrieved on every turn; what carries over is the message history, the summary, and
+the stored retrieved set on resume and replay. Query, stream, resume and rewind on a thread whose
+source documents the caller can no longer read (deleted, reclassified up, re-scoped, or the
+caller's clearance or attributes lowered) answer `409 THREAD_STALE` with one fixed body; start a
+new thread. Retrieval diagnostics in responses carry no permission-violation counts and no
+per-stage dropped counts (those stay in the internal log).
+
+The review queue authorizes from the thread's cumulative source documents against the reviewer's
+current visibility; the trace's `max_classification` is informational only.
 
 The stream validates the request (alias, skill, thread state) before the first byte, so those
 failures are real `4xx` responses, not in-band events. A failure after the stream has started is
@@ -633,12 +652,13 @@ Jaeger holds no spans of its own and that every exported attribute is on the col
   atomically under the repository lock: a caller who cannot read the existing document gets `409`
   (`doc_id is not available`, nothing about its classification); a caller who can read it may not
   lower its classification unless they hold the admin role (`403 DECLASSIFICATION_FORBIDDEN`).
-  The default `doc_id` is a content hash, so uploading identical bytes under a lower label is
-  caught by the same rule.
+  The default `doc_id` hashes tenant, user and the bytes, so the same user uploading identical
+  bytes under a lower label is caught by the same rule. Identical bytes from another user get
+  another id and are a separate document, so they are not caught.
 - Documents have an owner (the first uploader). Replace, delete and reclassify are allowed for
   the owner or an admin; anyone else gets `403 DOCUMENT_OWNER_REQUIRED`. Reads stay governed by
-  classification, which lives only on the document row so a reclassification applies to search
-  immediately.
+  the visibility policy (classification plus the department, region and tag attributes), which
+  lives only on the document row so a change applies to search immediately.
 - Feedback is verified against the caller's own traces. A corrected answer is stored as
   `pending_review` and reaches the eval set only when an admin approves it (the review is a
   single compare-and-set, so it can be resolved once); the approval and the eval example are one
@@ -764,16 +784,13 @@ Persistence and platform:
 - Per-thread locks are per process: run one app replica (or use sticky routing) until a
   cross-replica lease/fencing design exists.
 - An interrupted ingest job resumes only after its lease expires (up to
-  `INGEST_JOB_LEASE_SECONDS` after a restart), and a resumed job uses the submitter's roles and
-  clearance from submit time, not the current ones. Resumed jobs hold their bytes in memory while
+  `INGEST_JOB_LEASE_SECONDS` after a restart), and a resumed job uses the submitter's roles,
+  clearance and attributes from submit time, not the current ones, until the submitting token
+  expires. Resumed jobs hold their bytes in memory while
   they wait for an ingest slot.
 - A job has no retry fields: its attempt count and next retry time are only in the log and in a
   failed job's error. Storing them on the job (and a `retrying` status) needs a schema migration;
   it is planned for when a job-status reader needs them.
-- Checkpointed text is not scrubbed when a document is deleted or reclassified (the
-  checkpointer's blob format is library-internal).
-- Feature flags are durable and shared across replicas but remain process-wide, not per tenant;
-  toggling is now operator-only (`platform_admin`).
 - The eval dataset is written (with a human review step) but no eval run reads it yet.
 - Episodic memory is recorded but not injected into prompts.
 - No OIDC/JWKS identity provider yet; only HS256. No rate limiting.
@@ -788,25 +805,24 @@ Retrieval:
 
 Authorization gaps (known, not fixed):
 
-- Resume, replay and query on an existing thread reuse the checkpointed retrieved chunks and
-  messages without re-checking the thread owner's CURRENT clearance. A user whose clearance was
-  lowered after retrieval can still resume their own awaiting thread.
-- The `409 doc_id is not available` on re-ingest tells a caller that a document with that id
-  exists in their tenant at a classification they cannot read. With the default content-hash
-  `doc_id` it also confirms that identical bytes were uploaded at a higher classification. A
-  user with high clearance can also occupy a `doc_id` so lower-clearance users cannot use it.
-- Checkpointed text survives a document delete, reclassification or clearance downgrade, and
-  rewinding restores messages that compaction removed from the head state.
+- An explicit `doc_id` that is taken answers `409`, which reveals that the id exists in the tenant,
+  and a user can occupy an explicit `doc_id` (for example a high-clearance user) so that other
+  users cannot use it. The default `doc_id` includes the user, so it has neither problem.
+- Job status is tenant-wide: any user of a tenant who holds a job id can read its classification,
+  attributes, source name and error. Job ids are random, but they are not scoped to the submitter.
+- Authorization is not constant-time.
+- Attribute changes on a principal take effect when a new token is issued.
+- No database-level (row-level security) enforcement of attribute policy: the database enforces the
+  tenant only.
+- Stored thread text (checkpoints) is not scrubbed when a document is deleted, reclassified or a
+  clearance is lowered; the thread is refused with `409 THREAD_STALE`, but the text stays at rest.
+- Feature flags are process-wide (operator-only), not per tenant.
 - Card redaction is a heuristic. It redacts any run of adjacent digit groups (13 to 19 digits)
   that passes the Luhn check, taking the union of overlapping candidates, so it can over-redact
   long lists of short numbers by chance and it cannot catch obfuscated or spelled-out numbers.
   It is not a substitute for not sending card data to the service.
 - `GET /health` discloses the environment without a token. The default `ENVIRONMENT`
   is `development`; set it explicitly in every deployment.
-- Eval-candidate review checks only the classification of the retrieved chunks of the trace's own
-  turn (`trace.max_classification`). An answer that drew on an earlier, higher-classified turn of
-  the same thread, or on a document reclassified upward later, can still be shown to a reviewer
-  with lower clearance. A thread-cumulative classification is future work.
 - Checkpoints persist with no retention policy, including the up-to-50 `eval-<uuid>` threads each
   eval run creates.
 - Row-level security is ENABLED, not FORCED. It protects tenants only while the startup role check

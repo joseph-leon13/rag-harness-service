@@ -49,7 +49,7 @@ async def test_a_document_round_trips_its_attributes(pg_db, pg_clean: PgUrls) ->
     repo = PostgresVectorRepository(pg_db)
     await put(repo, chunk(department="sales", region="emea", tags=HELD))
 
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
     assert (info.department, info.region, info.tags) == ("sales", "emea", HELD)
     scope = scope_for(
         "t1", departments=frozenset({"sales"}), regions=frozenset({"emea"}), tags=HELD
@@ -64,7 +64,7 @@ async def test_an_attribute_free_document_reads_back_as_unscoped(pg_db, pg_clean
     repo = PostgresVectorRepository(pg_db)
     await put(repo, chunk())
 
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
 
     assert (info.department, info.region, info.tags) == (None, None, frozenset())
 
@@ -79,7 +79,7 @@ async def test_a_replace_overwrites_the_attributes_and_reclassify_keeps_them(
     assert (moved.department, moved.tags) == ("sales", HELD)
 
     await put(repo, chunk(region="apac"))
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
     assert (info.department, info.region, info.tags) == (None, "apac", frozenset())
 
 

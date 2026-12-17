@@ -4,18 +4,19 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime
 
+from rag_harness_service.authz.engine import PolicyEngine
+from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import (
     CircuitOpenError,
-    ClearanceExceededError,
     InvalidRequestError,
-    JobNotFoundError,
     PayloadTooLargeError,
     ServiceError,
     ServiceUnavailableError,
+    unavailable,
 )
 from rag_harness_service.core.observability import telemetry_span, trace_scope
 from rag_harness_service.core.resilience import BreakerRegistry, CircuitBreaker
@@ -58,9 +59,40 @@ INGEST_UPLOAD_CORRUPT_ERROR = (
 )
 
 
-def content_doc_id(content: bytes) -> str:
-    """Default doc_id: a content hash, never the filename."""
-    return hashlib.sha256(content).hexdigest()[:32]
+INGEST_AUTHORITY_EXPIRED_ERROR = (
+    "INGEST_AUTHORITY_EXPIRED: the submitter's authorization expired before this job resumed; "
+    "submit the document again"
+)
+
+
+def content_doc_id(identity: Identity, content: bytes) -> str:
+    """Default doc_id: a hash of the tenant, the user and the bytes, never the filename.
+
+    The user is part of the hash so the id of an upload never confirms that someone else holds the
+    same bytes (a file the caller cannot read would otherwise collide, and be refused, with the
+    caller's own copy). Tenant and user cannot contain NUL, so the separators are unambiguous."""
+    digest = hashlib.sha256()
+    for part in (identity.tenant_id.encode(), identity.user_id.encode()):
+        digest.update(part)
+        digest.update(b"\0")
+    digest.update(content)
+    return digest.hexdigest()[:32]
+
+
+def document_attributes(
+    classification: Classification,
+    department: str | None,
+    region: str | None,
+    tags: Iterable[str],
+) -> DocAttributes:
+    """The attributes a submission asks for, validated like the token claims; a malformed value is
+    a 422 (never a 500 from a storage CHECK)."""
+    try:
+        return DocAttributes(classification, department or None, region or None, frozenset(tags))
+    except ValueError:
+        raise InvalidRequestError(
+            "department, region and tags must match [a-z0-9][a-z0-9._-]{0,63}; at most 32 tags"
+        ) from None
 
 
 def _public_error(exc: Exception, attempts: int = 1) -> str:
@@ -105,10 +137,10 @@ class IngestionService:
         self,
         identity: Identity,
         existing: DocumentInfo | None,
-        new: Classification,
+        new: DocAttributes,
     ) -> None:
         """Replace policy for an existing (tenant, doc_id); sync to run under the repo lock."""
-        document_policy.check_replace(identity, existing, new, admin_role=self._settings.admin_role)
+        document_policy.check_replace(self._policy, identity, existing, new)
 
     def __init__(
         self,
@@ -119,9 +151,13 @@ class IngestionService:
         blobs: BlobStore,
         models: ModelProvider,
         breakers: BreakerRegistry,
+        policy: PolicyEngine,
         profile: LoadedProfile | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        self._policy = policy
+        self._clock = clock if clock is not None else lambda: datetime.now(UTC)
         self._settings = settings
         self._vectors = vectors
         self._jobs = jobs
@@ -143,6 +179,9 @@ class IngestionService:
         classification: Classification,
         doc_id: str | None = None,
         content_type: str | None = None,
+        department: str | None = None,
+        region: str | None = None,
+        tags: Iterable[str] = (),
     ) -> IngestJob:
         if len(content) > self._settings.max_upload_bytes:
             raise PayloadTooLargeError(
@@ -152,19 +191,17 @@ class IngestionService:
         if NUL in filename:  # also checked at the repository; fail as a 422 before any work
             raise InvalidRequestError("filename must not contain the NUL character (U+0000)")
         check_suffix(filename)
-        if not identity.can_access(classification):
-            raise ClearanceExceededError(
-                "classification exceeds the caller's clearance",
-                details={"classification": classification.value},
-            )
-        resolved_doc_id = doc_id if doc_id is not None else content_doc_id(content)
+        attributes = document_attributes(classification, department, region, tags)
+        # Write only what you can read: refused before anything is looked up or stored.
+        document_policy.require_writable(self._policy, identity, attributes)
+        resolved_doc_id = doc_id if doc_id is not None else content_doc_id(identity, content)
         if not DOC_ID_RE.fullmatch(resolved_doc_id):
             raise InvalidRequestError("doc_id must match [A-Za-z0-9._-]{1,128}")
         # Fast 4xx for the common case; the atomic guard in _ingest closes the race.
         self._check_replace_allowed(
             identity,
-            await self._vectors.get_document(identity.tenant_id, resolved_doc_id),
-            classification,
+            await self._vectors.get_document_unscoped(identity.tenant_id, resolved_doc_id),
+            attributes,
         )
         embedding_model = embedding_identity(self._settings.embedding_spec)
 
@@ -179,6 +216,9 @@ class IngestionService:
             status=JobStatus.QUEUED,
             created_at=now,
             updated_at=now,
+            department=attributes.department,
+            region=attributes.region,
+            tags=attributes.tags,
         )
         await self._jobs.create(
             job, max_active_per_tenant=self._settings.ingest_max_active_jobs_per_tenant
@@ -193,6 +233,13 @@ class IngestionService:
             content_sha256=hashlib.sha256(content).hexdigest(),
             submitter_clearance=identity.clearance,
             submitter_roles=identity.roles,
+            department=attributes.department,
+            region=attributes.region,
+            tags=attributes.tags,
+            submitter_departments=identity.departments,
+            submitter_regions=identity.regions,
+            submitter_tags=identity.tags,
+            authority_expires_at=identity.expires_at,
         )
         store_error: str | None = None
         try:
@@ -236,7 +283,7 @@ class IngestionService:
     async def get_job(self, identity: Identity, job_id: str) -> IngestJob:
         job = await self._jobs.get(identity.tenant_id, job_id)
         if job is None:
-            raise JobNotFoundError("job not found", details={"job_id": job_id})
+            raise unavailable("job", job_id)
         return job
 
     async def wait_idle(self) -> None:
@@ -283,12 +330,22 @@ class IngestionService:
         if hashlib.sha256(upload.content).hexdigest() != upload.content_sha256:
             await self._refuse(job, INGEST_UPLOAD_CORRUPT_ERROR)
             return 0
+        expires_at = upload.authority_expires_at
+        if expires_at is not None and self._clock() >= expires_at:
+            # The authority this job was accepted under has lapsed: the same bound every live
+            # request has (its token's lifetime). It is not re-derived from stored state.
+            await self._refuse(job, INGEST_AUTHORITY_EXPIRED_ERROR)
+            return 0
         try:
             identity = Identity(
                 tenant_id=job.tenant_id,
                 user_id=job.user_id,
                 clearance=upload.submitter_clearance,
                 roles=upload.submitter_roles,
+                departments=upload.submitter_departments,
+                regions=upload.submitter_regions,
+                tags=upload.submitter_tags,
+                expires_at=expires_at,
             )
         except ValueError:
             await self._refuse(job, INGEST_UPLOAD_CORRUPT_ERROR)
@@ -528,6 +585,9 @@ class IngestionService:
             text=parsed.text,
             source_name=job.source_name,
             classification=job.classification,
+            department=job.department,
+            region=job.region,
+            tags=job.tags,
             owner_user_id=identity.user_id,
             metadata=parsed.metadata,
             embedding_model=embedding_model,
@@ -535,7 +595,9 @@ class IngestionService:
             profile=self._profile,
             breaker=self._embed_breaker(),
             guard=lambda existing: self._check_replace_allowed(
-                identity, existing, job.classification
+                identity,
+                existing,
+                DocAttributes(job.classification, job.department, job.region, job.tags),
             ),
             chunk=chunk_text,  # this module's name, so a test can observe the chunking thread
         )

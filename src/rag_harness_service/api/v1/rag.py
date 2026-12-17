@@ -94,6 +94,9 @@ async def ingest(
     file: Annotated[UploadFile, File()],
     classification: Annotated[Classification, Form()],
     doc_id: Annotated[StorableText | None, Form()] = None,
+    department: Annotated[StorableText | None, Form()] = None,
+    region: Annotated[StorableText | None, Form()] = None,
+    tags: Annotated[list[StorableText] | None, Form()] = None,
 ) -> IngestAccepted:
     # Read one byte past the cap: enough to know it is too large without buffering the rest.
     content = await file.read(settings.max_upload_bytes + 1)
@@ -107,6 +110,9 @@ async def ingest(
         content=content,
         classification=classification,
         doc_id=doc_id or None,
+        department=department,
+        region=region,
+        tags=tags or (),
     )
     return IngestAccepted(job_id=job.job_id, doc_id=job.doc_id, status=job.status)
 
@@ -121,6 +127,9 @@ async def get_ingest_job(
         doc_id=job.doc_id,
         source_name=job.source_name,
         classification=job.classification,
+        department=job.department,
+        region=job.region,
+        tags=sorted(job.tags),
         status=job.status,
         error=job.error,
         chunk_count=job.chunk_count,

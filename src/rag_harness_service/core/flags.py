@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
 from rag_harness_service.core.config import Settings
-from rag_harness_service.core.exceptions import UnknownFlagError
+from rag_harness_service.core.exceptions import unavailable
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.core.text import NulRejectingRepository
 
@@ -53,7 +53,7 @@ def parse_flag_name(raw: str) -> FlagName:
     try:
         return FlagName(raw)
     except ValueError:
-        raise UnknownFlagError(f"unknown flag: {raw!r}", details={"flag": raw}) from None
+        raise unavailable("flag", raw) from None
 
 
 def default_flag_values(settings: Settings) -> dict[FlagName, bool]:

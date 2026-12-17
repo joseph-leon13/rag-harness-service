@@ -130,13 +130,16 @@ class ThreadStaleError(ConflictError):
 
 
 # What a caller sees for a resource that is missing OR that they may not read: one constructor, so
-# the two cases cannot drift apart. kind -> (error class, message, name of the id in `details`).
+# the two cases cannot drift apart. kind -> (error class, message, name of the id in `details`);
+# `{key!r}` in a message is replaced by the repr of the key.
 _UNAVAILABLE: dict[str, tuple[type[NotFoundError], str, str | None]] = {
     "document": (DocumentNotFoundError, "document not found", "doc_id"),
     "job": (JobNotFoundError, "job not found", "job_id"),
     "trace": (TraceNotFoundError, "trace not found", None),
     "feedback": (FeedbackNotFoundError, "feedback not found", None),
     "thread": (ThreadNotFoundError, "thread not found", None),
+    "checkpoint": (NotFoundError, "checkpoint not found", None),
+    "flag": (UnknownFlagError, "unknown flag: {key!r}", "flag"),
 }
 
 
@@ -147,4 +150,4 @@ def unavailable(kind: str, key: str) -> NotFoundError:
     except KeyError:
         raise ValueError(f"unknown resource kind {kind!r}") from None
     details = {detail_name: key} if detail_name is not None else None
-    return error_class(message, details=details)
+    return error_class(message.replace("{key!r}", repr(key)), details=details)

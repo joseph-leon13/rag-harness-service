@@ -116,6 +116,7 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
     vectors = InMemoryVectorRepository()
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=InMemoryJobRepository(),
@@ -133,7 +134,7 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
     )
     await service.wait_idle()
 
-    stored = (await vectors.get_document("tenant-a", job.doc_id)).embedding_model
+    stored = (await vectors.get_document_unscoped("tenant-a", job.doc_id)).embedding_model
     assert stored == embedding_identity(settings.embedding_spec) != "embed"
     assert provider.embedding_dimensions == [256]  # `dimensions` reaches the provider when set
 
@@ -172,6 +173,7 @@ async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(la
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     identity = Identity("tenant-a", "alice", Classification.INTERNAL)
     service = IngestionService(
+        policy=default_engine(),
         settings=make_settings(**base),
         vectors=vectors,
         jobs=InMemoryJobRepository(),

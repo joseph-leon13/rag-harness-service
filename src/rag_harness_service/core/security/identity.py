@@ -4,6 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
@@ -49,7 +50,8 @@ def check_attribute_values(values: Iterable[str], *, what: str) -> None:
 @dataclass(frozen=True, slots=True)
 class Identity:
     """Who is asking. `departments`, `regions` and `tags` are the principal's attributes; they come
-    from optional token claims and are empty when the token carries none (today's behaviour)."""
+    from optional token claims and are empty when the token carries none (today's behaviour).
+    `expires_at` is the token's `exp`; it is None for an identity not built from a token."""
 
     tenant_id: str
     user_id: str
@@ -58,6 +60,7 @@ class Identity:
     departments: frozenset[str] = frozenset()
     regions: frozenset[str] = frozenset()
     tags: frozenset[str] = frozenset()
+    expires_at: datetime | None = None  # when the token this identity came from stops being valid
 
     def __post_init__(self) -> None:
         if not TENANT_ID_RE.fullmatch(self.tenant_id):
@@ -69,12 +72,6 @@ class Identity:
         check_attribute_values(self.departments, what="department")
         check_attribute_values(self.regions, what="region")
         check_attribute_values(self.tags, what="tag")
-
-    def can_access(self, classification: Classification) -> bool:
-        return classification.rank <= self.clearance.rank
-
-    def readable_classifications(self) -> frozenset[Classification]:
-        return frozenset(c for c in Classification if self.can_access(c))
 
     def has_role(self, role: str) -> bool:
         return role in self.roles

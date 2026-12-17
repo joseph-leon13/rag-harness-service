@@ -9,6 +9,7 @@ from functools import cache
 
 from rag_harness_service.authz.engine import PolicyEngine
 from rag_harness_service.authz.loader import load_policy
+from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.security.identity import Classification, Identity
 
@@ -38,3 +39,9 @@ def scope_allowing(tenant_id: str, allowed: frozenset[Classification]) -> Visibi
     if allowed != frozenset(c for c in Classification if c.rank <= clearance.rank):
         raise ValueError(f"{sorted(c.value for c in allowed)} is not what any clearance can read")
     return scope_for(tenant_id, clearance)
+
+
+def readable_classifications(identity: Identity) -> frozenset[Classification]:
+    """The classifications the default policy lets this caller read (attribute-free documents)."""
+    scope = default_engine().scope_for(identity)
+    return frozenset(c for c in Classification if scope.allows(DocAttributes(c)))

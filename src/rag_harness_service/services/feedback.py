@@ -7,13 +7,9 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
-from rag_harness_service.core.config import Settings
-from rag_harness_service.core.exceptions import (
-    AuthorizationError,
-    ConflictError,
-    FeedbackNotFoundError,
-    TraceNotFoundError,
-)
+from rag_harness_service.authz.actions import Action
+from rag_harness_service.authz.engine import PolicyEngine
+from rag_harness_service.core.exceptions import ConflictError, unavailable
 from rag_harness_service.core.safety import redact_pii
 from rag_harness_service.core.security.identity import Identity
 from rag_harness_service.models.domain import (
@@ -24,6 +20,7 @@ from rag_harness_service.models.domain import (
 )
 from rag_harness_service.repositories.base import FeedbackRepository, TraceRepository
 from rag_harness_service.schemas.feedback import FeedbackRequest, FeedbackResponse
+from rag_harness_service.services.provenance import SourceAuthority
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +55,7 @@ class FeedbackService:
         if trace is None or trace.user_id != identity.user_id:
             # Same answer for "does not exist", "belongs to another tenant" and "belongs to
             # another user" (threads and traces are per-(tenant, user)); no existence oracle.
-            raise TraceNotFoundError("trace not found")
+            raise unavailable("trace", request.trace_id)
         candidate_state = (
             FeedbackCandidateState.PENDING_REVIEW if request.corrected_answer is not None else None
         )
@@ -86,27 +83,42 @@ class FeedbackService:
 class CandidateReviewService:
     """The human review step: the only path that can promote a correction into the eval dataset.
 
-    Reviewers hold the admin role and act inside their own tenant only (the tenant always comes
-    from the reviewer's identity). A candidate is visible only if the reviewer may read the
-    classification of the trace it corrects; anything else answers as "not found"."""
+    What a reviewer may DO comes from the policy engine (`feedback.review.list` / `.decide`); what
+    they may SEE comes from the current visibility of every document the candidate's thread had
+    cited up to that answer (traces of the same user and thread at or before it). The trace's own
+    `max_classification` is informational and never decides. A candidate with any unreadable or
+    deleted source is omitted from the list and answers 404 on review; one whose trace is gone is
+    omitted from the list and answers 409 on review."""
 
     def __init__(
-        self, *, settings: Settings, traces: TraceRepository, feedback: FeedbackRepository
+        self,
+        *,
+        policy: PolicyEngine,
+        authority: SourceAuthority,
+        traces: TraceRepository,
+        feedback: FeedbackRepository,
     ) -> None:
-        self._settings = settings
+        self._policy = policy
+        self._authority = authority
         self._traces = traces
         self._feedback = feedback
 
-    def _require_reviewer(self, reviewer: Identity) -> None:
-        if not reviewer.has_role(self._settings.admin_role):
-            raise AuthorizationError("admin role required to review feedback candidates")
-
-    @staticmethod
-    def _readable(reviewer: Identity, trace: TraceRecord) -> bool:
-        return trace.max_classification is None or reviewer.can_access(trace.max_classification)
+    async def _readable_trace(
+        self, reviewer: Identity, trace: TraceRecord | None
+    ) -> TraceRecord | None:
+        """The trace when it exists and every source of its thread, through it, is readable now;
+        None otherwise (a missing trace cannot be judged: fail closed)."""
+        if trace is None:
+            return None
+        sources = await self._traces.thread_source_doc_ids(
+            trace.tenant_id, trace.user_id, trace.thread_id, through=trace.trace_id
+        )
+        if await self._authority.unreadable(reviewer, sources):
+            return None
+        return trace
 
     async def list_pending(self, reviewer: Identity, *, limit: int = 50) -> list[ReviewCandidate]:
-        self._require_reviewer(reviewer)
+        self._policy.require(reviewer, Action.FEEDBACK_REVIEW_LIST)
         if limit < 1:
             return []
         pending = await self._feedback.list_for_tenant(
@@ -114,9 +126,10 @@ class CandidateReviewService:
         )
         candidates: list[ReviewCandidate] = []
         for record in pending:
-            trace = await self._traces.get(reviewer.tenant_id, record.trace_id)
-            # A missing trace cannot be classified, so it is not offered for review (fail closed).
-            if trace is None or not self._readable(reviewer, trace):
+            trace = await self._readable_trace(
+                reviewer, await self._traces.get(reviewer.tenant_id, record.trace_id)
+            )
+            if trace is None:
                 continue
             candidates.append(
                 ReviewCandidate(
@@ -143,16 +156,17 @@ class CandidateReviewService:
         relevant_doc_ids: Sequence[str] | None = None,
     ) -> tuple[FeedbackRecord, str | None]:
         """Returns (resolved record, eval example id or None when rejected)."""
-        self._require_reviewer(reviewer)
+        self._policy.require(reviewer, Action.FEEDBACK_REVIEW_DECIDE)
         record = await self._feedback.get(reviewer.tenant_id, feedback_id)
         if record is None:
-            raise FeedbackNotFoundError("feedback not found")
-        trace = await self._traces.get(reviewer.tenant_id, record.trace_id)
-        if trace is None:
+            raise unavailable("feedback", feedback_id)
+        stored = await self._traces.get(reviewer.tenant_id, record.trace_id)
+        if stored is None:
             raise ConflictError("the trace behind this feedback is gone; it cannot be reviewed")
-        if not self._readable(reviewer, trace):
+        trace = await self._readable_trace(reviewer, stored)
+        if trace is None:
             # Same answer as "absent": no existence oracle for classified material.
-            raise FeedbackNotFoundError("feedback not found")
+            raise unavailable("feedback", feedback_id)
         if not approve:
             resolved = await self._feedback.resolve_candidate(
                 reviewer.tenant_id,

@@ -17,7 +17,7 @@ from rag_harness_service.repositories.memory import (
 )
 from rag_harness_service.retrieval.lexical.analyzer import ProfileAnalyzer
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity(tenant_id="svc", user_id="alice", clearance=Classification.CONFIDENTIAL)
@@ -41,6 +41,7 @@ def build_service(*, profile, embeddings=None, vectors=None, lexical_retrieval=T
     vectors = vectors or InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
     service = IngestionService(
+        policy=default_engine(),
         settings=cfg,
         vectors=vectors,
         jobs=InMemoryJobRepository(uploads=blobs),
@@ -128,7 +129,7 @@ async def test_a_profile_always_writes_lexical_data_even_with_lexical_retrieval_
 
     hits = await lexical_hits(vectors, profile, "alpha")
     assert hits
-    info = await vectors.get_document("svc", "d1")
+    info = await vectors.get_document_unscoped("svc", "d1")
     assert info.analyzer_version == profile.analyzer_version
     assert info.chunker_version == profile.chunker_version
 
@@ -137,7 +138,7 @@ async def test_without_a_profile_nothing_lexical_is_written_and_nothing_is_stamp
     service, vectors = build_service(profile=None)
     await ingest(service, "notes.txt", b"Alpha beta gamma. " * 80)
 
-    info = await vectors.get_document("svc", "d1")
+    info = await vectors.get_document_unscoped("svc", "d1")
     assert info.analyzer_version is None and info.chunker_version is None
     reference = default_profile()
     assert await lexical_hits(vectors, reference, "alpha") == []
@@ -180,7 +181,7 @@ async def test_a_changed_analyzer_makes_the_document_stale_and_reingest_clears_i
         == 0
     )
     assert await lexical_hits(vectors, new, "alpha")
-    info = await vectors.get_document("svc", "d1")
+    info = await vectors.get_document_unscoped("svc", "d1")
     assert (info.analyzer_version, info.chunker_version) == (
         new.analyzer_version,
         new.chunker_version,

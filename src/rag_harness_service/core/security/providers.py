@@ -1,5 +1,6 @@
 """Identity providers. HS256 for dev; an OIDC/JWKS provider can implement IdentityProvider later."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt
@@ -38,6 +39,18 @@ def _attribute_claim(claims: dict[str, Any], name: str, *, allow_scalar: bool) -
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise TypeError(f"{name} must be a list of str")
     return frozenset(value)
+
+
+# The latest instant a datetime can hold; an absurd `exp` is clamped to it rather than refused, so a
+# token that was valid before the expiry was recorded stays valid.
+_LATEST_EXPIRY = datetime.max.replace(tzinfo=UTC)
+
+
+def _expiry_from_claims(claims: dict[str, Any]) -> datetime:
+    try:
+        return datetime.fromtimestamp(claims["exp"], UTC)
+    except (OverflowError, OSError, ValueError):
+        return _LATEST_EXPIRY
 
 
 class HS256IdentityProvider(IdentityProvider):
@@ -90,6 +103,7 @@ class HS256IdentityProvider(IdentityProvider):
             user_id=user_id,
             clearance=Classification(clearance),  # ValueError if unknown
             roles=frozenset(roles),
+            expires_at=_expiry_from_claims(claims),
             **principal_attributes_from_claims(claims),
         )
 

@@ -14,7 +14,7 @@ from rag_harness_service.repositories.memory import (
     InMemoryVectorRepository,
 )
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 TEXT = "Alpha beta gamma. " * 120  # several chunks at chunk_size 1000
@@ -32,6 +32,7 @@ async def test_the_service_and_the_runner_store_identical_chunks():
     vectors = InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=InMemoryJobRepository(uploads=blobs),

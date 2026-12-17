@@ -26,7 +26,7 @@ from rag_harness_service.repositories.memory import (
 )
 from rag_harness_service.services import ingestion as ingestion_module
 from rag_harness_service.services.ingestion import IngestionService, content_doc_id
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -97,6 +97,7 @@ def build(embeddings: Embeddings | None = None, breakers=None, **settings_overri
     vectors = InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=jobs,
@@ -118,7 +119,7 @@ async def submit(service, identity=ALICE, **kwargs):
     return await service.submit(identity, **args)
 
 
-async def test_default_doc_id_is_a_stable_content_hash_not_the_file_stem():
+async def test_default_doc_id_is_a_stable_hash_of_caller_and_bytes_not_the_file_stem():
     service, _, _ = build()
 
     first = await submit(service, filename="notes.txt")
@@ -126,7 +127,7 @@ async def test_default_doc_id_is_a_stable_content_hash_not_the_file_stem():
     other = await submit(service, content=TEXT + b"!")
     await service.wait_idle()
 
-    assert first.doc_id == second.doc_id == content_doc_id(TEXT)
+    assert first.doc_id == second.doc_id == content_doc_id(ALICE, TEXT)
     assert len(first.doc_id) == 32
     assert first.doc_id != "notes"
     assert other.doc_id != first.doc_id
@@ -586,7 +587,7 @@ async def test_same_user_may_replace_their_own_document():
     await _seed(service, ALICE, Classification.INTERNAL, content=b"owner rewrite " * 30)
 
     assert all("owner rewrite" in text for text in (await _texts(vectors))[0])
-    info = await vectors.get_document("tenant-a", "doc-1")
+    info = await vectors.get_document_unscoped("tenant-a", "doc-1")
     assert info.owner_user_id == "alice"
 
 
@@ -601,18 +602,31 @@ async def test_non_owner_reader_gets_403_and_nothing_changes():
     assert raised.value.code == "DOCUMENT_OWNER_REQUIRED"
     assert raised.value.http_status == 403
     assert await _texts(vectors) == before
-    assert (await vectors.get_document("tenant-a", "doc-1")).owner_user_id == "alice"
+    assert (await vectors.get_document_unscoped("tenant-a", "doc-1")).owner_user_id == "alice"
 
 
-async def test_identical_bytes_from_a_second_user_hit_the_owner_check():
+async def test_identical_bytes_from_a_second_user_get_their_own_document():
     service, _, vectors = build()
     first = await submit(service, ALICE)
     await service.wait_idle()
 
-    with pytest.raises(DocumentOwnershipError):
-        await submit(service, DAVE)  # same content, so the same content-hash doc_id
+    second = await submit(service, DAVE)  # same bytes, but the default id includes the caller
+    await service.wait_idle()
 
-    assert (await vectors.get_document("tenant-a", first.doc_id)).owner_user_id == "alice"
+    assert second.doc_id != first.doc_id
+    assert (await vectors.get_document_unscoped("tenant-a", first.doc_id)).owner_user_id == "alice"
+    assert (await vectors.get_document_unscoped("tenant-a", second.doc_id)).owner_user_id == "dave"
+
+
+async def test_an_explicit_doc_id_still_hits_the_owner_check_for_a_second_user():
+    service, _, vectors = build()
+    first = await submit(service, ALICE, doc_id="shared")
+    await service.wait_idle()
+
+    with pytest.raises(DocumentOwnershipError):
+        await submit(service, DAVE, doc_id="shared")
+
+    assert (await vectors.get_document_unscoped("tenant-a", first.doc_id)).owner_user_id == "alice"
 
 
 async def test_admin_may_replace_another_users_document_and_ownership_is_kept():
@@ -622,7 +636,7 @@ async def test_admin_may_replace_another_users_document_and_ownership_is_kept():
     await _seed(service, ADMIN, Classification.INTERNAL, content=b"admin rewrite " * 30)
 
     assert all("admin rewrite" in text for text in (await _texts(vectors))[0])
-    assert (await vectors.get_document("tenant-a", "doc-1")).owner_user_id == "alice"
+    assert (await vectors.get_document_unscoped("tenant-a", "doc-1")).owner_user_id == "alice"
 
 
 async def test_racing_non_owner_replace_is_stopped_by_the_atomic_guard():
@@ -644,7 +658,7 @@ async def test_racing_non_owner_replace_is_stopped_by_the_atomic_guard():
     failed = await jobs.get("tenant-a", second.job_id)
     assert failed.status is JobStatus.FAILED
     assert failed.error.startswith("DOCUMENT_OWNER_REQUIRED")
-    assert (await vectors.get_document("tenant-a", "race")).owner_user_id == "alice"
+    assert (await vectors.get_document_unscoped("tenant-a", "race")).owner_user_id == "alice"
     assert all("dave body" not in text for text in (await _texts(vectors))[0])
 
 

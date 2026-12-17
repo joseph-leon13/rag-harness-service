@@ -16,7 +16,7 @@ from rag_harness_service.retrieval.contracts import STAGE_ORDER, RetrievalReques
 from rag_harness_service.retrieval.deps import RetrievalDeps
 from rag_harness_service.retrieval.pipeline import run_retrieval
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 from tests.pgtest import PgUrls
 
@@ -47,6 +47,7 @@ async def test_hybrid_retrieval_over_postgres_respects_tenant_clearance_and_scor
     models = FakeModelProvider(embeddings=embeddings)
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30)
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=PostgresJobRepository(pg_db),

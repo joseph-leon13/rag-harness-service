@@ -188,7 +188,7 @@ async def test_upsert_replaces_all_chunks_of_document(repos):
 
     assert written == 1
     assert await repo.count("t1") == 1
-    assert (await repo.get_document("t1", "doc")).chunk_count == 1
+    assert (await repo.get_document_unscoped("t1", "doc")).chunk_count == 1
 
 
 @pytest.mark.parametrize(
@@ -230,12 +230,12 @@ def _bad_batches() -> dict[str, list[ChunkRecord]]:
 async def test_invalid_upsert_raises_value_error_and_writes_nothing(repos, case):
     repo = repos.vectors
     await upsert(repo, "t1", "d", [chunk("t1", "d", 7, (1.0, 0.0), Classification.INTERNAL)])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     with pytest.raises(ValueError):
         await upsert(repo, "t1", "d", _bad_batches()[case])
 
-    assert await repo.get_document("t1", "d") == before
+    assert await repo.get_document_unscoped("t1", "d") == before
     assert await repo.count("t1") == 1
     assert [h.chunk.chunk_id for h in await search(repo)] == ["d#00007"]
 
@@ -244,7 +244,7 @@ async def test_invalid_upsert_of_new_document_creates_no_document_row(repos):
     repo = repos.vectors
     with pytest.raises(ValueError):
         await upsert(repo, "t1", "d", _bad_batches()["mixed_model"])
-    assert await repo.get_document("t1", "d") is None
+    assert await repo.get_document_unscoped("t1", "d") is None
 
 
 # --- document row: ownership, created_at, tenant scoping ------------------------------------
@@ -261,7 +261,7 @@ async def test_new_document_row_records_owner_source_model_and_dimension(repos):
         source_name="report.pdf",
     )
 
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
 
     assert isinstance(info, DocumentInfo)
     assert (info.tenant_id, info.doc_id, info.owner_user_id) == ("t1", "d", "alice")
@@ -280,7 +280,7 @@ async def test_replacement_keeps_owner_and_created_at_but_updates_the_rest(repos
     await upsert(
         repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0))], owner_user_id="alice", source_name="a"
     )
-    first = await repo.get_document("t1", "d")
+    first = await repo.get_document_unscoped("t1", "d")
 
     await upsert(
         repo,
@@ -293,7 +293,7 @@ async def test_replacement_keeps_owner_and_created_at_but_updates_the_rest(repos
         owner_user_id="mallory",
         source_name="b",
     )
-    second = await repo.get_document("t1", "d")
+    second = await repo.get_document_unscoped("t1", "d")
 
     assert second.owner_user_id == "alice"
     assert second.created_at == first.created_at
@@ -310,9 +310,9 @@ async def test_get_document_is_tenant_scoped_and_none_when_absent(repos):
     repo = repos.vectors
     await upsert(repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0), Classification.RESTRICTED)])
 
-    assert (await repo.get_document("t1", "d")).doc_id == "d"
-    assert await repo.get_document("t2", "d") is None
-    assert await repo.get_document("t1", "nope") is None
+    assert (await repo.get_document_unscoped("t1", "d")).doc_id == "d"
+    assert await repo.get_document_unscoped("t2", "d") is None
+    assert await repo.get_document_unscoped("t1", "nope") is None
     assert await repo.get_document_classification("t1", "d") is Classification.RESTRICTED
     assert await repo.get_document_classification("t2", "d") is None
     assert await repo.get_document_classification("t1", "nope") is None
@@ -354,7 +354,7 @@ async def test_upsert_guard_receives_existing_info_or_none(repos):
 async def test_raising_upsert_guard_changes_nothing_and_releases_the_lock(repos):
     repo = repos.vectors
     await upsert(repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0), Classification.RESTRICTED)])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     def deny(existing):
         raise PermissionError("no")
@@ -369,7 +369,7 @@ async def test_raising_upsert_guard_changes_nothing_and_releases_the_lock(repos)
         )
 
     assert await repo.count("t1") == 1
-    assert await repo.get_document("t1", "d") == before
+    assert await repo.get_document_unscoped("t1", "d") == before
     await asyncio.wait_for(upsert(repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0))]), timeout=3)
 
 
@@ -382,7 +382,7 @@ async def test_raising_guard_on_a_new_document_creates_nothing(repos):
     with pytest.raises(PermissionError):
         await upsert(repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0))], guard=deny)
 
-    assert await repo.get_document("t1", "d") is None
+    assert await repo.get_document_unscoped("t1", "d") is None
     assert await repo.count("t1") == 0
 
 
@@ -393,7 +393,7 @@ async def test_delete_returns_chunk_count_and_removes_the_document(repos):
 
     assert await repo.delete_document("t1", "d") == 3
 
-    assert await repo.get_document("t1", "d") is None
+    assert await repo.get_document_unscoped("t1", "d") is None
     assert await repo.count("t1") == 1
     assert [h.chunk.doc_id for h in await search(repo)] == ["other"]
 
@@ -412,7 +412,7 @@ async def test_delete_guard_sees_info_and_a_raising_guard_keeps_the_document(rep
 
     assert seen[0].owner_user_id == "owner"
     assert await repo.count("t1") == 2
-    assert await repo.get_document("t1", "d") is not None
+    assert await repo.get_document_unscoped("t1", "d") is not None
 
 
 async def test_delete_guard_is_not_called_when_the_document_is_absent(repos):
@@ -438,7 +438,7 @@ async def test_reclassify_changes_search_visibility_for_a_low_clearance_caller(r
     repo = repos.vectors
     await upsert(repo, "t1", "d", [chunk("t1", "d", 0, (1.0, 0.0))])
     assert len(await search(repo, allowed=LOW)) == 1
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     updated = await repo.reclassify_document("t1", "d", Classification.RESTRICTED)
 
@@ -447,7 +447,7 @@ async def test_reclassify_changes_search_visibility_for_a_low_clearance_caller(r
     assert (updated.owner_user_id, updated.created_at) == (before.owner_user_id, before.created_at)
     assert await search(repo, allowed=LOW) == []
     assert len(await search(repo, allowed=ALL)) == 1
-    assert (await repo.get_document("t1", "d")) == updated
+    assert (await repo.get_document_unscoped("t1", "d")) == updated
     await repo.reclassify_document("t1", "d", Classification.PUBLIC)
     assert len(await search(repo, allowed=LOW)) == 1
 
@@ -632,7 +632,7 @@ async def test_eight_way_first_upload_race_has_exactly_one_winner(repos):
     assert len(winners) == 1
     assert len(losers) == 7
     assert all(type(r) is PermissionError for r in losers)
-    assert (await repo.get_document("t1", "contested")).owner_user_id == winners[0]
+    assert (await repo.get_document_unscoped("t1", "contested")).owner_user_id == winners[0]
     assert await repo.count("t1") == 1
 
 

@@ -80,7 +80,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         absent) BEFORE anything changes; whatever it raises propagates and nothing changes."""
 
     @abstractmethod
-    async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
+    async def get_document_unscoped(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
         """UNSCOPED read of one document row: it returns a row the caller may not be allowed to
         see. Only the callers in the caller allowlist of tests/authz/test_authz_memory_gate.py
         may use it (a source scan fails on any other); a path that returns the row to a user
@@ -102,7 +102,7 @@ class VectorRepository(NulRejectingRepository, ABC):
     async def get_document_classification(
         self, tenant_id: str, doc_id: str
     ) -> Classification | None:
-        info = await self.get_document(tenant_id, doc_id)
+        info = await self.get_document_unscoped(tenant_id, doc_id)
         return None if info is None else info.classification
 
     @abstractmethod

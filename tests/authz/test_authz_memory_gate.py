@@ -39,7 +39,7 @@ STORE_METHODS = frozenset(
     {
         "__init__",
         "upsert_document",
-        "get_document",
+        "get_document_unscoped",
         "delete_document",
         "reclassify_document",
         "list_document_ids",
@@ -103,7 +103,7 @@ def stale_store_methods(root: Path) -> list[str]:
 # Public VectorRepository methods without a `scope`, each with the reason it needs none.
 UNSCOPED_BY_DESIGN = {
     "upsert_document": "a write; the document guard decides, not a read filter",
-    "get_document": "the replace pre-check and guard flows must see a hidden row; "
+    "get_document_unscoped": "the replace pre-check and guard flows must see a hidden row; "
     "a request path uses get_visible_document",
     "get_document_classification": "evals compare against the stored classification; unscoped read",
     "delete_document": "a write; the document guard decides",
@@ -146,14 +146,9 @@ def stale_unscoped_rows(root: Path) -> list[str]:
 
 # ---------------------------------------------------------------- hand-written clearance
 
-# Files outside `authz/` that still compare clearances by hand, with why. The first group is the
-# document write side and the review queue (they move to the engine with the write-side work); the
-# second is eval code that builds its own expected visibility as an independent oracle.
+# Files outside `authz/` that compare clearances by hand, with why: eval code that builds its own
+# expected visibility as an independent oracle (it must not share the engine it is checking).
 HAND_WRITTEN_CLEARANCE_ALLOWLIST = {
-    "core/security/identity.py": "Identity.can_access, until its last caller is gone",
-    "services/document_policy.py": "write-side guards, moving to the engine",
-    "services/feedback.py": "review-queue readability, moving to the engine",
-    "services/ingestion.py": "submit-time classification check, moving to the engine",
     "evals/miss_tags.py": "eval oracle: expected visibility, computed independently",
     "evals/runner.py": "eval oracle: expected visibility, computed independently",
     "evals/synthetic/generator.py": "synthetic corpus design, not an access decision",
@@ -201,11 +196,13 @@ def hand_written_clearance_problems(root: Path) -> list[str]:
 
 # Calls to the unscoped VectorRepository reads allowed outside repositories/, each exact.
 UNSCOPED_READ_METHODS = frozenset(
-    {"get_document", "get_document_classification", "list_document_ids", "count"}
+    {"get_document_unscoped", "get_document_classification", "list_document_ids", "count"}
 )
 UNSCOPED_READ_CALLERS = {
-    ("services/ingestion.py", "get_document"): "the replace pre-check must see a hidden row",
-    ("services/documents.py", "get_document"): "document read, until the write-side work scopes it",
+    (
+        "services/ingestion.py",
+        "get_document_unscoped",
+    ): "the replace pre-check must see a hidden row",
     ("evals/runner.py", "list_document_ids"): "eval corpus listing, an oracle by design",
     ("evals/runner.py", "get_document_classification"): "eval expected-visibility oracle",
 }
@@ -318,7 +315,9 @@ def test_store_reads_gate_flags_a_read_that_bypasses_visible_entries_inside_a_sc
 
 
 def test_store_reads_gate_reports_an_allowlist_row_that_names_no_method(tmp_path: Path) -> None:
-    assert "get_document" in stale_store_methods(_tree(tmp_path, {MEMORY_REPOSITORY: MEMORY_OK}))
+    assert "get_document_unscoped" in stale_store_methods(
+        _tree(tmp_path, {MEMORY_REPOSITORY: MEMORY_OK})
+    )
 
 
 def test_scope_signature_gate_passes_scoped_and_named_methods(tmp_path: Path) -> None:
@@ -378,21 +377,20 @@ def test_hand_written_clearance_gate_reports_an_allowlist_row_whose_file_no_long
     tmp_path: Path,
 ) -> None:
     files = {path: "x = a.rank <= b.rank\n" for path in HAND_WRITTEN_CLEARANCE_ALLOWLIST}
-    files["services/feedback.py"] = "x = 1\n"
+    files["evals/runner.py"] = "x = 1\n"
     assert hand_written_clearance_problems(_tree(tmp_path, files)) == [
-        "services/feedback.py: stale allowlist row"
+        "evals/runner.py: stale allowlist row"
     ]
 
 
 def _callers_tree(tmp_path: Path, extra: dict[str, str] | None = None) -> Path:
-    get = "async def f(self):\n    return await self._vectors.get_document(t, d)\n"
+    get = "async def f(self):\n    return await self._vectors.get_document_unscoped(t, d)\n"
     runner = "async def f(v):\n    await v.list_document_ids(t)\n"
     runner += "    await v.get_document_classification(t, d)\n"
     files = {
         "services/ingestion.py": get,
-        "services/documents.py": get,
         "evals/runner.py": runner,
-        "repositories/base.py": "def f(self):\n    return self.get_document(t, d)\n",
+        "repositories/base.py": "def f(self):\n    return self.get_document_unscoped(t, d)\n",
         **(extra or {}),
     }
     return _tree(tmp_path, files)
@@ -403,7 +401,7 @@ def test_unscoped_callers_gate_passes_the_exact_allowlist(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    "method", ["get_document", "get_document_classification", "list_document_ids"]
+    "method", ["get_document_unscoped", "get_document_classification", "list_document_ids"]
 )
 def test_unscoped_callers_gate_flags_a_new_caller(tmp_path: Path, method: str) -> None:
     root = _callers_tree(
@@ -423,11 +421,11 @@ def test_unscoped_callers_gate_flags_vector_count_but_not_str_count(tmp_path: Pa
 
 def test_unscoped_callers_gate_flags_a_new_method_on_an_allowlisted_file(tmp_path: Path) -> None:
     root = _callers_tree(
-        tmp_path, {"services/documents.py": "async def f(v):\n    await v.list_document_ids(t)\n"}
+        tmp_path, {"services/ingestion.py": "async def f(v):\n    await v.list_document_ids(t)\n"}
     )
     assert unscoped_read_caller_problems(root) == [
-        "services/documents.py: stale allowlist row for get_document",
-        "services/documents.py: unscoped list_document_ids call",
+        "services/ingestion.py: stale allowlist row for get_document_unscoped",
+        "services/ingestion.py: unscoped list_document_ids call",
     ]
 
 
@@ -648,7 +646,7 @@ async def test_bm25_scores_do_not_move_when_a_document_hidden_by_an_attribute_is
 async def test_a_document_carries_its_attributes_and_a_search_hit_does_too() -> None:
     repo = InMemoryVectorRepository()
     await put(repo, chunk("d", department="sales", tags=frozenset({"legal-hold"})))
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
     assert (info.department, info.region, info.tags) == ("sales", None, frozenset({"legal-hold"}))
     scope = scope_for("t1", departments=frozenset({"sales"}), tags=frozenset({"legal-hold"}))
     (hit,) = await repo.search("t1", QUERY, embedding_model=MODEL, scope=scope, top_k=5)

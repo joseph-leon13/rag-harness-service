@@ -21,8 +21,20 @@ async def seed_candidate(
     max_classification: Classification | None = None,
     corrected_answer: str = "Invoices are kept for ten years.",
     user_id: str = "user-1",
+    doc_ids: tuple[str, ...] = ("doc-a", "doc-b"),
 ) -> str:
-    """A trace saved directly (so its classification is controlled) plus a real submission."""
+    """A trace saved directly (so its sources are controlled) plus a real submission. The trace's
+    source documents are real indexed documents at the trace's classification: the review gate
+    judges the CURRENT sources, and a source that does not exist hides the candidate."""
+    level = (max_classification or Classification.INTERNAL).value
+    for doc_id in doc_ids:
+        uploaded = await rig.ingest(
+            f"source text of {doc_id}".encode(),
+            headers=auth_header(tenant_id=tenant_id, user_id=user_id, clearance="restricted"),
+            doc_id=doc_id,
+            classification=level,
+        )
+        assert uploaded.status_code == 202, uploaded.text
     await rig.container.traces.save(
         make_trace(
             trace_id,
@@ -30,6 +42,7 @@ async def seed_candidate(
             max_classification=max_classification,
             created_at=NOW,
             user_id=user_id,
+            retrieved_doc_ids=doc_ids,
         )
     )
     response = await rig.client.post(
@@ -99,8 +112,13 @@ async def test_list_is_tenant_scoped_limited_and_validates_the_limit(rig: ApiRig
 
 
 async def test_list_hides_candidates_whose_trace_the_reviewer_cannot_read(rig: ApiRig) -> None:
-    await seed_candidate(rig, trace_id="open")
-    await seed_candidate(rig, trace_id="secret", max_classification=Classification.RESTRICTED)
+    await seed_candidate(rig, trace_id="open", doc_ids=("open-doc",))
+    await seed_candidate(
+        rig,
+        trace_id="secret",
+        max_classification=Classification.RESTRICTED,
+        doc_ids=("secret-doc",),
+    )
     low = await rig.client.get(CANDIDATES, headers=auth_header(clearance="internal", **ADMIN))
     assert [c["trace_id"] for c in low.json()["candidates"]] == ["open"]
     high = await rig.client.get(CANDIDATES, headers=auth_header(clearance="restricted", **ADMIN))

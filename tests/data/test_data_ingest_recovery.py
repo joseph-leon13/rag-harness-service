@@ -26,6 +26,7 @@ from rag_harness_service.services.ingestion import (
     IngestionService,
 )
 from rag_harness_service.services.job_maintenance import JobMaintenance
+from tests.authzhelpers import default_engine
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 
 ALICE = Identity("tenant-a", "alice", Classification.INTERNAL)
@@ -76,6 +77,7 @@ def build(
     blobs = blobs or InMemoryBlobStore()
     vectors = InMemoryVectorRepository()
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=jobs,
@@ -328,7 +330,7 @@ async def test_resumed_job_uses_the_snapshot_identity_for_the_replace_guard():
     await service.wait_idle()
 
     assert (await jobs.get("tenant-a", "resume")).status is JobStatus.COMPLETED
-    info = await vectors.get_document("tenant-a", "doc")
+    info = await vectors.get_document_unscoped("tenant-a", "doc")
     assert info.classification is Classification.PUBLIC
     assert await blobs.get("tenant-a", "resume") is None
     assert seeded.job_id != "resume"
@@ -511,7 +513,7 @@ async def test_low_clearance_snapshot_cannot_replace_a_higher_document():
         content_type="text/plain",
     )
     await service.wait_idle()
-    before = await vectors.get_document("tenant-a", "doc")
+    before = await vectors.get_document_unscoped("tenant-a", "doc")
     assert before.classification is Classification.RESTRICTED
 
     job = dataclasses.replace(make_job("resume"), doc_id="doc")
@@ -531,7 +533,7 @@ async def test_low_clearance_snapshot_cannot_replace_a_higher_document():
     failed = await jobs.get("tenant-a", "resume")
     assert failed.status is JobStatus.FAILED
     assert failed.error.startswith("CONFLICT")
-    after = await vectors.get_document("tenant-a", "doc")
+    after = await vectors.get_document_unscoped("tenant-a", "doc")
     assert after.classification is Classification.RESTRICTED
     assert after.chunk_count == before.chunk_count
     assert await blobs.get("tenant-a", "resume") is None

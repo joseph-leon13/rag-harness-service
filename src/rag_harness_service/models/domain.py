@@ -165,9 +165,11 @@ class IngestJob:
 class StoredUpload:
     """The raw bytes of an accepted upload plus a submitter snapshot (migration 0003).
 
-    The snapshot (clearance, roles) rebuilds the submit Identity for a resumed job, since a resumed
-    job has no request. recovery_count tracks how many times a restarted service has claimed this
-    job to resume it."""
+    The snapshot (clearance, roles, the submitter's department, region and tag attributes, and the
+    expiry of the token the upload was accepted under) rebuilds the submit Identity for a resumed
+    job, since a resumed job has no request; a resume past `authority_expires_at` is refused (None:
+    no expiry recorded). `department`, `region` and `tags` are the attributes of the DOCUMENT.
+    recovery_count tracks how many times a restarted service has claimed this job to resume it."""
 
     tenant_id: str
     job_id: str
@@ -180,6 +182,10 @@ class StoredUpload:
     department: str | None = None  # attributes the document will carry once indexed
     region: str | None = None
     tags: frozenset[str] = frozenset()
+    submitter_departments: frozenset[str] = frozenset()
+    submitter_regions: frozenset[str] = frozenset()
+    submitter_tags: frozenset[str] = frozenset()
+    authority_expires_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -28,12 +28,11 @@ from langgraph.types import Command
 
 from rag_harness_service.core.exceptions import (
     ConflictError,
-    NotFoundError,
     ServiceError,
     ThreadAwaitingApprovalError,
     ThreadNotAwaitingApprovalError,
-    ThreadNotFoundError,
     UnknownModelAliasError,
+    unavailable,
 )
 from rag_harness_service.core.flags import FlagName
 from rag_harness_service.core.observability import (
@@ -86,6 +85,7 @@ from rag_harness_service.services.contracts import (
     StreamEvent,
     TokenEvent,
 )
+from rag_harness_service.services.provenance import ContinuationGrant, SourceAuthority
 
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
@@ -145,6 +145,7 @@ class RagService:
         self._traces = traces
         self._episodic = episodic
         self._flags = flags
+        self._authority = SourceAuthority(deps.vectors, deps.policy)
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
     # ------------------------------------------------------------------ chokepoints
@@ -176,11 +177,13 @@ class RagService:
         config: RunnableConfig,
         identity: Identity,
         *,
+        grant: ContinuationGrant,
         thread_id: str,
         trace_id: str,
         origin: Literal["api", "eval"] = "api",
         force_hitl_disabled: bool = False,
     ) -> dict[str, Any]:
+        self._require_grant(grant, identity, thread_id)
         # `trace_id` is the id the turn's TraceRecord will carry; every model call inside the
         # scope sends it to the Gateway as x-litellm-trace-id. The scope is bound here, in a plain
         # coroutine that owns the whole graph call.
@@ -207,6 +210,7 @@ class RagService:
         config: RunnableConfig,
         identity: Identity,
         *,
+        grant: ContinuationGrant,
         thread_id: str,
         trace_id: str,
         origin: Literal["api", "eval"] = "api",
@@ -216,6 +220,7 @@ class RagService:
         a ContextVar token can only be reset in the Context that set it, and an async generator
         may be finalized from another one, so the scope never straddles a `yield`. A bounded queue
         keeps the backpressure of a plain `async for`."""
+        self._require_grant(grant, identity, thread_id)
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
 
         async def produce() -> None:
@@ -268,6 +273,37 @@ class RagService:
             producer.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await producer
+
+    @staticmethod
+    def _require_grant(grant: ContinuationGrant, identity: Identity, thread_id: str) -> None:
+        if not grant.covers(identity, thread_id):
+            raise ServiceError("continuation grant does not belong to this caller and thread")
+
+    async def _authorize_continuation(
+        self, identity: Identity, thread_id: str, snapshot: Any
+    ) -> ContinuationGrant:
+        """THE gate for stored thread state: the thread may continue only if every document it was
+        built from is readable by the CURRENT caller. Sources are the documents in the snapshot's
+        stored chunks (a resume or replay reuses them) UNION every document the caller's own
+        answered turns of this thread retrieved (their text is in the history). Over-including is
+        the safe direction. A new thread has neither, so it takes the same path."""
+        stored = (getattr(snapshot, "values", None) or {}).get("retrieved") or []
+        from_snapshot = {chunk["doc_id"] for chunk in stored}
+        from_turns = await self._traces.thread_source_doc_ids(
+            identity.tenant_id, identity.user_id, thread_id
+        )
+        return await self._authority.authorize_continuation(
+            identity, thread_id, from_snapshot | from_turns
+        )
+
+    async def _fork(
+        self,
+        checkpoint_config: RunnableConfig,
+        turn_input: dict[str, Any],
+        grant: ContinuationGrant,
+    ) -> RunnableConfig:
+        """The only graph write: a new turn on the history as of a checkpoint (needs a grant)."""
+        return await self._graph.aupdate_state(checkpoint_config, turn_input, as_node=COMPACT_NODE)
 
     def _lock_for(self, identity: Identity, thread_id: str) -> asyncio.Lock:
         key = internal_thread_id(identity, thread_id)
@@ -444,10 +480,12 @@ class RagService:
             execution_modes=modes,
         )
 
-    async def _assert_not_awaiting(self, config: RunnableConfig) -> None:
-        snapshot = await self._graph.aget_state(config)
+    async def _open_thread(self, identity: Identity, turn: PreparedTurn) -> ContinuationGrant:
+        """A new turn on a thread: not awaiting approval, and its sources still readable."""
+        snapshot = await self._graph.aget_state(turn.config)
         if snapshot.next == (APPROVAL_NODE,):
             raise ThreadAwaitingApprovalError("thread is awaiting approval; resume it first")
+        return await self._authorize_continuation(identity, turn.thread_id, snapshot)
 
     # ------------------------------------------------------------------ protocol
 
@@ -461,11 +499,12 @@ class RagService:
     ) -> QueryResponse:
         turn = self._prepare_turn(identity, request, origin=origin)
         async with self._lock_for(identity, turn.thread_id):
-            await self._assert_not_awaiting(turn.config)
+            grant = await self._open_thread(identity, turn)
             values = await self._run(
                 turn.graph_input,
                 turn.config,
                 identity,
+                grant=grant,
                 thread_id=turn.thread_id,
                 trace_id=turn.graph_input["turn_id"],
                 origin=origin,
@@ -479,7 +518,7 @@ class RagService:
         self, identity: Identity, request: QueryRequest
     ) -> AsyncIterator[StreamEvent]:
         turn = self._prepare_turn(identity, request, origin="api")
-        await self._assert_not_awaiting(turn.config)  # eager: a real HTTP error before any byte
+        await self._open_thread(identity, turn)  # eager: a real HTTP error before any byte
         return self._stream_events(identity, turn)
 
     async def _stream_events(
@@ -487,12 +526,13 @@ class RagService:
     ) -> AsyncIterator[StreamEvent]:
         async with self._lock_for(identity, turn.thread_id):
             try:
-                await self._assert_not_awaiting(turn.config)
+                grant = await self._open_thread(identity, turn)
                 interrupts: list[Any] = []
                 async for mode, chunk in self._astream(
                     turn.graph_input,
                     turn.config,
                     identity,
+                    grant=grant,
                     thread_id=turn.thread_id,
                     trace_id=turn.graph_input["turn_id"],
                 ):
@@ -529,15 +569,17 @@ class RagService:
         async with self._lock_for(identity, thread_id):
             snapshot = await self._graph.aget_state(config)
             if snapshot.created_at is None:
-                raise ThreadNotFoundError("thread not found")
+                raise unavailable("thread", thread_id)
             if snapshot.next != (APPROVAL_NODE,):
                 raise ThreadNotAwaitingApprovalError("thread is not awaiting approval")
             self._validate_checkpoint_alias(snapshot.values)
+            grant = await self._authorize_continuation(identity, thread_id, snapshot)
             edited = redact_pii(decision.edited_question).text if decision.edited_question else None
             values = await self._run(
                 Command(resume={"approved": decision.approved, "edited_question": edited}),
                 config,
                 identity,
+                grant=grant,
                 thread_id=thread_id,
                 trace_id=snapshot.values.get("turn_id") or new_trace_id(),
             )
@@ -554,12 +596,13 @@ class RagService:
         async with self._lock_for(identity, thread_id):
             head = await self._graph.aget_state(config)
             if head.created_at is None:
-                raise ThreadNotFoundError("thread not found")
+                raise unavailable("thread", thread_id)
             if head.next == (APPROVAL_NODE,):
                 raise ThreadAwaitingApprovalError("thread is awaiting approval; resume it first")
             checkpoint = await self._graph.aget_state(checkpoint_config)
             if checkpoint.created_at is None:
-                raise NotFoundError("checkpoint not found")
+                raise unavailable("checkpoint", request.checkpoint_id)
+            grant = await self._authorize_continuation(identity, thread_id, checkpoint)
 
             if request.question is None:  # replay: nodes after the checkpoint re-execute
                 if not checkpoint.next:
@@ -573,15 +616,13 @@ class RagService:
                 turn_input = self._turn_input(
                     question=request.question, alias=alias, skill=None, origin="api"
                 )
-                forked = await self._graph.aupdate_state(
-                    checkpoint_config, turn_input, as_node=COMPACT_NODE
-                )
+                forked = await self._fork(checkpoint_config, turn_input, grant)
                 run_config = thread_config(
                     identity, thread_id, checkpoint_id=checkpoint_id_of(forked)
                 )
                 trace_id = turn_input["turn_id"]
             values = await self._run(
-                None, run_config, identity, thread_id=thread_id, trace_id=trace_id
+                None, run_config, identity, grant=grant, thread_id=thread_id, trace_id=trace_id
             )
             if request.question is None:
                 # A replay yields a NEW answer under the checkpointed turn id. Traces are
@@ -596,7 +637,7 @@ class RagService:
         config = thread_config(identity, thread_id)
         head = await self._graph.aget_state(config)
         if head.created_at is None:
-            raise ThreadNotFoundError("thread not found")
+            raise unavailable("thread", thread_id)
         summaries: list[CheckpointSummary] = []
         async for snapshot in self._graph.aget_state_history(config, limit=MAX_LISTED_CHECKPOINTS):
             values = snapshot.values or {}

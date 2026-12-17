@@ -14,7 +14,7 @@ from rag_harness_service.repositories.postgres.uploads import PostgresBlobStore
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from rag_harness_service.retrieval.lexical.analyzer import ProfileAnalyzer
 from rag_harness_service.services.ingestion import IngestionService
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, scope_allowing
 from tests.fakes import FakeModelProvider, HashingEmbeddings, make_settings
 from tests.pgtest import PgUrls
 
@@ -40,6 +40,7 @@ async def test_a_profile_ingest_stores_searchable_table_chunks_parents_and_stamp
     analyzer = ProfileAnalyzer.from_loaded(profile)
     vectors = PostgresVectorRepository(pg_db)
     service = IngestionService(
+        policy=default_engine(),
         settings=settings,
         vectors=vectors,
         jobs=PostgresJobRepository(pg_db),
@@ -107,6 +108,6 @@ async def test_a_profile_ingest_stores_searchable_table_chunks_parents_and_stamp
     assert "G-12-03" in parents[("md1", parent_id)]  # the whole table, not the one row
 
     for doc_id in ("csv1", "md1"):
-        info = await vectors.get_document("svc", doc_id)
+        info = await vectors.get_document_unscoped("svc", doc_id)
         assert info.analyzer_version == profile.analyzer_version
         assert info.chunker_version == profile.chunker_version

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import UniqueViolation
 
-from rag_harness_service.core.exceptions import IngestCapacityError, JobNotFoundError
+from rag_harness_service.core.exceptions import IngestCapacityError, unavailable
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import IngestJob, JobStatus
 from rag_harness_service.repositories.base import JobRepository
@@ -129,7 +129,7 @@ class PostgresJobRepository(JobRepository):
             )
             row = await cur.fetchone()
         if row is None:
-            raise JobNotFoundError("job not found", details={"job_id": job_id})
+            raise unavailable("job", job_id)
         return _to_job(row)
 
     async def count_active(self, tenant_id: str) -> int:

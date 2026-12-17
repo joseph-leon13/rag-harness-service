@@ -61,7 +61,7 @@ async def test_upsert_creates_a_document_row_with_owner_and_facts():
     before = datetime.now(UTC)
     await put(repo, [chunk(index=0), chunk(index=1)], source="notes.txt")
 
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
 
     assert isinstance(info, DocumentInfo)
     assert (info.tenant_id, info.doc_id, info.owner_user_id) == ("t1", "d", "alice")
@@ -73,7 +73,7 @@ async def test_upsert_creates_a_document_row_with_owner_and_facts():
 async def test_replacement_keeps_owner_and_created_at_but_not_the_rest():
     repo = InMemoryVectorRepository()
     await put(repo, [chunk(index=0), chunk(index=1)], owner="alice", source="a.txt")
-    first = await repo.get_document("t1", "d")
+    first = await repo.get_document_unscoped("t1", "d")
 
     await put(
         repo,
@@ -81,7 +81,7 @@ async def test_replacement_keeps_owner_and_created_at_but_not_the_rest():
         owner="mallory",
         source="b.txt",
     )
-    second = await repo.get_document("t1", "d")
+    second = await repo.get_document_unscoped("t1", "d")
 
     assert second.owner_user_id == "alice"
     assert second.created_at == first.created_at
@@ -95,8 +95,8 @@ async def test_get_document_is_tenant_scoped_and_none_when_absent():
     repo = InMemoryVectorRepository()
     await put(repo, [chunk()])
 
-    assert await repo.get_document("t2", "d") is None
-    assert await repo.get_document("t1", "nope") is None
+    assert await repo.get_document_unscoped("t2", "d") is None
+    assert await repo.get_document_unscoped("t1", "nope") is None
     assert await repo.get_document_classification("t2", "d") is None
     assert await repo.get_document_classification("t1", "d") is Classification.PUBLIC
 
@@ -114,7 +114,7 @@ async def test_guard_sees_none_for_a_new_document_then_the_existing_info():
 async def test_guard_raising_changes_nothing_and_releases_the_lock():
     repo = InMemoryVectorRepository()
     await put(repo, [chunk(classification=Classification.RESTRICTED)])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     def deny(existing):
         raise PermissionError("no")
@@ -122,7 +122,7 @@ async def test_guard_raising_changes_nothing_and_releases_the_lock():
     with pytest.raises(PermissionError):
         await put(repo, [chunk(index=0), chunk(index=1)], guard=deny)
 
-    assert await repo.get_document("t1", "d") == before
+    assert await repo.get_document_unscoped("t1", "d") == before
     assert await repo.count("t1") == 1
     await asyncio.wait_for(put(repo, [chunk()]), timeout=2)
 
@@ -160,12 +160,12 @@ async def test_guard_raising_changes_nothing_and_releases_the_lock():
 async def test_invalid_upsert_raises_and_writes_nothing(bad_chunks):
     repo = InMemoryVectorRepository()
     await put(repo, [chunk(embedding=(0.0, 1.0))])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     with pytest.raises(ValueError):
         await put(repo, bad_chunks)
 
-    assert await repo.get_document("t1", "d") == before
+    assert await repo.get_document_unscoped("t1", "d") == before
     assert await repo.count("t1") == 1
     assert await repo.count("other") == 0
 
@@ -248,7 +248,7 @@ async def test_delete_removes_document_and_chunks_and_reports_count():
     await put(repo, [chunk(index=i) for i in range(3)])
 
     assert await repo.delete_document("t1", "d") == 3
-    assert await repo.get_document("t1", "d") is None
+    assert await repo.get_document_unscoped("t1", "d") is None
     assert await repo.count("t1") == 0
     assert await search(repo) == []
 
@@ -292,7 +292,7 @@ async def test_delete_never_crosses_tenants():
 async def test_reclassify_changes_what_search_sees_and_returns_the_updated_info():
     repo = InMemoryVectorRepository()
     await put(repo, [chunk(index=0), chunk(index=1)])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     updated = await repo.reclassify_document("t1", "d", Classification.RESTRICTED)
 
@@ -337,7 +337,7 @@ async def test_reclassify_absent_is_none_and_the_guard_is_not_called():
 async def test_reclassify_guard_raising_changes_nothing():
     repo = InMemoryVectorRepository()
     await put(repo, [chunk()])
-    before = await repo.get_document("t1", "d")
+    before = await repo.get_document_unscoped("t1", "d")
 
     def deny(info):
         raise PermissionError("no")
@@ -345,7 +345,7 @@ async def test_reclassify_guard_raising_changes_nothing():
     with pytest.raises(PermissionError):
         await repo.reclassify_document("t1", "d", Classification.RESTRICTED, guard=deny)
 
-    assert await repo.get_document("t1", "d") == before
+    assert await repo.get_document_unscoped("t1", "d") == before
     assert len(await search(repo, allowed=PUBLIC_ONLY)) == 1
 
 
@@ -405,7 +405,7 @@ async def test_concurrent_first_uploads_of_one_doc_id_keep_the_first_owner():
 
     await asyncio.gather(*(put(repo, [chunk()], owner=f"user-{i}", guard=record) for i in range(8)))
 
-    info = await repo.get_document("t1", "d")
+    info = await repo.get_document_unscoped("t1", "d")
     assert info.owner_user_id == "user-0"
     assert seen_by_guard == [None] + ["user-0"] * 7
     assert await repo.count("t1") == 1

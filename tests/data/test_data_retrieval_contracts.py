@@ -438,8 +438,8 @@ def test_to_public_holds_only_plain_values_and_never_the_captured_ids():
         "n_out": 1,
         "skipped": False,
         "error": None,
-        "dropped": {"tenant": 1},
     }
+    assert "permission_violations" not in public
     assert public["stages"][1]["error"] == "OSError"
     assert public["degraded_legs"] == ["lexical"] and public["stale_embedding_chunks"] == 3
     assert public["total_ms"] == 1.235

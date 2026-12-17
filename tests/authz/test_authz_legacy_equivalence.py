@@ -4,7 +4,7 @@ The original rule is: a document is readable when it belongs to the caller's ten
 classification rank is at or below the caller's clearance rank. `legacy_allows` below is a
 test-local copy of that rule, deliberately NOT importing it from production. A later policy engine
 will be compared against this copy, so the copy must keep working after the original comparison
-(`Identity.can_access`, `document_policy.visible` and the verify stage) has been deleted: do not
+(the former `Identity.can_access`, `document_policy.visible`, the verify stage) is deleted: do not
 rewrite it in terms of those functions, and do not "simplify" it.
 
 Until then this module also proves that the copy and the three production forms agree for every
@@ -16,13 +16,14 @@ from itertools import product
 
 import pytest
 
+from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import ChunkRecord, DocumentInfo
 from rag_harness_service.retrieval.config import RetrievalConfig
 from rag_harness_service.retrieval.contracts import Candidate, RetrievalRequest
 from rag_harness_service.retrieval.stages.filtering import PermissionFilter
 from rag_harness_service.services.document_policy import visible
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import default_engine, readable_classifications, scope_allowing
 
 LEVELS_LOW_TO_HIGH = ("public", "internal", "confidential", "restricted")
 CALLER_TENANT = "tenant-a"
@@ -109,16 +110,17 @@ def _candidate(tenant: str, classification: str) -> Candidate:
 
 
 @pytest.mark.parametrize(("clearance", "classification", "tenant"), CASES, ids=CASE_IDS)
-def test_identity_can_access_agrees_with_the_legacy_copy_on_classification(
+def test_scope_agrees_with_the_legacy_copy_on_classification(
     clearance: str, classification: str, tenant: str
 ) -> None:
     expected = legacy_allows(
         caller_tenant=CALLER_TENANT,
         caller_clearance=clearance,
-        doc_tenant=CALLER_TENANT,  # can_access compares classification only
+        doc_tenant=CALLER_TENANT,  # a scope compares classification only
         doc_classification=classification,
     )
-    assert _identity(clearance).can_access(Classification(classification)) is expected
+    scope = default_engine().scope_for(_identity(clearance))
+    assert scope.allows(DocAttributes(Classification(classification))) is expected
 
 
 SAME_TENANT_CASES = [case for case in CASES if case[2] == CALLER_TENANT]
@@ -140,7 +142,10 @@ def test_document_visible_agrees_with_the_legacy_copy(
         doc_tenant=tenant,
         doc_classification=classification,
     )
-    assert visible(_identity(clearance), _document(tenant, classification)) is expected
+    assert (
+        visible(default_engine(), _identity(clearance), _document(tenant, classification))
+        is expected
+    )
 
 
 @pytest.mark.parametrize(("clearance", "classification", "tenant"), CASES, ids=CASE_IDS)
@@ -150,7 +155,7 @@ def test_verify_stage_agrees_with_the_legacy_copy_on_tenant_and_classification(
     identity = _identity(clearance)
     request = RetrievalRequest(
         tenant_id=identity.tenant_id,
-        scope=scope_allowing(identity.tenant_id, identity.readable_classifications()),
+        scope=scope_allowing(identity.tenant_id, readable_classifications(identity)),
         question="q",
         top_k=5,
         config=RetrievalConfig(),

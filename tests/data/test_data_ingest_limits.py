@@ -76,7 +76,7 @@ async def test_cap_frees_up_when_jobs_finish():
     await submit(service, ALICE, doc_id="b")
     await service.wait_idle()
 
-    assert await vectors.get_document("tenant-a", "b") is not None
+    assert await vectors.get_document_unscoped("tenant-a", "b") is not None
 
 
 async def test_unreadable_doc_id_is_a_409_not_a_429_even_at_the_cap():

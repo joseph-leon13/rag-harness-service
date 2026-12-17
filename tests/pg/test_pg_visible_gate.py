@@ -30,7 +30,7 @@ UNSCOPED_READS = {
     (
         "vector.py",
         "_SELECT_DOCUMENT",
-    ): "the write path must see a hidden existing row; get_document",
+    ): "the write path must see a hidden existing row; get_document_unscoped",
     ("vector.py", "_COUNT_CHUNKS"): "a tenant-wide chunk count for operations",
     ("lexical.py", "_DOCUMENT_IDS_SQL"): "eval/maintenance listing, an existence oracle by design",
 }

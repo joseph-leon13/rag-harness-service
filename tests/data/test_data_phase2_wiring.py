@@ -48,7 +48,7 @@ async def test_ingestion_records_owner_source_and_embedding_model_on_the_documen
     job = await submit(service, filename="notes.txt")
     await service.wait_idle()
 
-    info = await vectors.get_document("tenant-a", job.doc_id)
+    info = await vectors.get_document_unscoped("tenant-a", job.doc_id)
 
     assert info.owner_user_id == "alice"
     assert info.source_name == "notes.txt"
@@ -67,7 +67,7 @@ async def test_a_replacement_by_a_non_owner_reader_is_refused_and_the_owner_is_k
     with pytest.raises(DocumentOwnershipError):
         await submit(service, BOB, filename="again.txt", doc_id=job.doc_id)
 
-    info = await vectors.get_document("tenant-a", job.doc_id)
+    info = await vectors.get_document_unscoped("tenant-a", job.doc_id)
     assert (info.owner_user_id, info.source_name) == ("alice", "notes.txt")
 
 

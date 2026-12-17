@@ -13,9 +13,8 @@ from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.exceptions import (
     CandidateNotPendingError,
-    FeedbackNotFoundError,
     IngestCapacityError,
-    JobNotFoundError,
+    unavailable,
 )
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import (
@@ -210,7 +209,7 @@ class InMemoryVectorRepository(VectorRepository):
             self._lexical.index_document(tenant_id, doc_id, chunks)
         return len(chunks)
 
-    async def get_document(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
+    async def get_document_unscoped(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
         async with self._lock:
             entry = self._store.get(tenant_id, {}).get(doc_id)
             return None if entry is None else entry.info
@@ -512,7 +511,7 @@ class InMemoryJobRepository(JobRepository):
         async with self._lock:
             current = self._jobs.get((tenant_id, job_id))
             if current is None:
-                raise JobNotFoundError("job not found", details={"job_id": job_id})
+                raise unavailable("job", job_id)
             now = self._clock()
             updated = dataclasses.replace(
                 current,
@@ -704,7 +703,7 @@ class InMemoryFeedbackRepository(FeedbackRepository):
         async with self._lock:
             current = self._records.get((tenant_id, feedback_id))
             if current is None:
-                raise FeedbackNotFoundError("feedback not found")
+                raise unavailable("feedback", feedback_id)
             if current.candidate_state is not FeedbackCandidateState.PENDING_REVIEW:
                 raise CandidateNotPendingError("feedback candidate is not pending review")
             if example is not None:

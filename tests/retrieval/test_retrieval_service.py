@@ -64,7 +64,6 @@ async def test_an_answered_response_carries_the_diagnostics_and_no_text(stack_fa
         "stale_embedding_chunks",
         "stale_analyzer_chunks",
         "degraded_legs",
-        "permission_violations",
     }
 
 

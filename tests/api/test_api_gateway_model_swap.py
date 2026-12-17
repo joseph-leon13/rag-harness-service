@@ -63,7 +63,7 @@ def identity_of(rig) -> str:
 
 
 async def stored_identity(rig, doc_id: str) -> str:
-    info = await rig.container.vectors.get_document("tenant-a", doc_id)
+    info = await rig.container.vectors.get_document_unscoped("tenant-a", doc_id)
     assert info is not None
     return info.embedding_model
 

@@ -3,6 +3,7 @@ declassification, no existence oracle, and search honoring the current classific
 
 import pytest
 
+from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.core.exceptions import (
     ClearanceExceededError,
     ConflictError,
@@ -14,8 +15,7 @@ from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.models.domain import ChunkRecord
 from rag_harness_service.services import document_policy
 from rag_harness_service.services.documents import DocumentService
-from tests.authzhelpers import scope_allowing
-from tests.fakes import make_settings
+from tests.authzhelpers import default_engine, readable_classifications, scope_allowing
 
 INTERNAL, CONFIDENTIAL, RESTRICTED = (
     Classification.INTERNAL,
@@ -55,7 +55,7 @@ async def seed(vectors, classification=INTERNAL, *, owner="owner", doc_id="doc-1
 
 
 def service(repos) -> DocumentService:
-    return DocumentService(settings=make_settings(), vectors=repos.vectors)
+    return DocumentService(vectors=repos.vectors, policy=default_engine())
 
 
 async def search_as(repos, identity) -> list[str]:
@@ -63,7 +63,7 @@ async def search_as(repos, identity) -> list[str]:
         identity.tenant_id,
         VECTOR,
         embedding_model=MODEL,
-        scope=scope_allowing(identity.tenant_id, identity.readable_classifications()),
+        scope=scope_allowing(identity.tenant_id, readable_classifications(identity)),
         top_k=10,
     )
     return [hit.chunk.chunk_id for hit in hits]
@@ -108,7 +108,7 @@ async def test_owner_delete_removes_all_chunks(repos):
     assert await service(repos).delete(OWNER, "doc-1") == 2
 
     assert await repos.vectors.count("tenant-a") == 0
-    assert await repos.vectors.get_document("tenant-a", "doc-1") is None
+    assert await repos.vectors.get_document_unscoped("tenant-a", "doc-1") is None
     with pytest.raises(DocumentNotFoundError):
         await service(repos).delete(OWNER, "doc-1")
 
@@ -176,7 +176,9 @@ async def test_non_admin_lowering_is_refused_and_nothing_changes(repos):
     await seed(repos.vectors, CONFIDENTIAL)
     with pytest.raises(DeclassificationForbiddenError):
         await service(repos).reclassify(OWNER, "doc-1", INTERNAL)
-    assert (await repos.vectors.get_document("tenant-a", "doc-1")).classification is CONFIDENTIAL
+    assert (
+        await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
+    ).classification is CONFIDENTIAL
     assert await search_as(repos, LOW) == []
 
 
@@ -184,7 +186,9 @@ async def test_non_owner_reclassify_is_refused(repos):
     await seed(repos.vectors, INTERNAL)
     with pytest.raises(DocumentOwnershipError):
         await service(repos).reclassify(READER, "doc-1", CONFIDENTIAL)
-    assert (await repos.vectors.get_document("tenant-a", "doc-1")).classification is INTERNAL
+    assert (
+        await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
+    ).classification is INTERNAL
 
 
 async def test_reclassify_above_clearance_is_refused(repos):
@@ -198,7 +202,9 @@ async def test_reclassify_unreadable_absent_and_cross_tenant_are_not_found(repos
     for who, doc_id in ((LOW, "doc-1"), (OWNER, "nope"), (STRANGER, "doc-1")):
         with pytest.raises(DocumentNotFoundError):
             await service(repos).reclassify(who, doc_id, INTERNAL)
-    assert (await repos.vectors.get_document("tenant-a", "doc-1")).classification is RESTRICTED
+    assert (
+        await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
+    ).classification is RESTRICTED
 
 
 # --- replace guard on the real repository (what ingestion passes to upsert_document) -------
@@ -206,7 +212,7 @@ async def test_reclassify_unreadable_absent_and_cross_tenant_are_not_found(repos
 
 def replace_guard(identity, new):
     return lambda existing: document_policy.check_replace(
-        identity, existing, new, admin_role="admin"
+        default_engine(), identity, existing, DocAttributes(new)
     )
 
 
@@ -235,7 +241,7 @@ async def test_replace_by_non_owner_is_refused_atomically(repos):
     await seed(repos.vectors)
     with pytest.raises(DocumentOwnershipError):
         await replace(repos, READER, INTERNAL)
-    info = await repos.vectors.get_document("tenant-a", "doc-1")
+    info = await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
     assert (info.owner_user_id, info.chunk_count) == ("owner", 2)
 
 
@@ -243,7 +249,7 @@ async def test_replace_by_owner_keeps_ownership_and_admin_replace_does_not_steal
     await seed(repos.vectors)
     await replace(repos, OWNER, CONFIDENTIAL)
     await replace(repos, ADMIN, CONFIDENTIAL)
-    info = await repos.vectors.get_document("tenant-a", "doc-1")
+    info = await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
     assert (info.owner_user_id, info.chunk_count) == ("owner", 1)
 
 
@@ -259,4 +265,6 @@ async def test_replace_declassification_needs_admin(repos):
     with pytest.raises(DeclassificationForbiddenError):
         await replace(repos, OWNER, INTERNAL)
     await replace(repos, ADMIN, INTERNAL)
-    assert (await repos.vectors.get_document("tenant-a", "doc-1")).classification is INTERNAL
+    assert (
+        await repos.vectors.get_document_unscoped("tenant-a", "doc-1")
+    ).classification is INTERNAL

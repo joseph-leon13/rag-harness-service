@@ -564,4 +564,4 @@ async def test_a_nul_character_is_refused_identically_before_any_storage(repos, 
             await lexical(repo, (LexicalTerm("a\x00", ("a\x00",)),))
         else:
             await identifiers(repo, ["E1\x00042"])
-    assert await repo.get_document("t1", "doc") is None
+    assert await repo.get_document_unscoped("t1", "doc") is None
