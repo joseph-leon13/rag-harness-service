@@ -26,7 +26,7 @@ from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
 
-GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0004.json"
+GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0005.json"
 # Typed in, not imported: the constants in adoption.py are checked against these.
 ROW_1 = (1, "init", "46081888ec876959982cc862e714d248f71e98c54c184159ee4b1e5ea06fd3ec")
 ROW_2 = (
@@ -98,7 +98,7 @@ def assert_golden(admin_url: str) -> None:
     assert not lines, "adopted database differs from the golden:\n" + "\n".join(lines[:20])
 
 
-def assert_adopted(admin_url: str, revision: str = "0004") -> None:
+def assert_adopted(admin_url: str, revision: str = "0005") -> None:
     facts = database_facts(admin_url)
     assert facts["ledger_rows"] is None  # the legacy ledger is gone
     assert facts["revisions"] == [(revision,)]
@@ -123,7 +123,7 @@ def test_a_fully_migrated_legacy_database_is_adopted_and_equals_a_fresh_build(  
     report = migrate(pg_rebuilt.admin)
 
     assert report.legacy_adopted and not report.legacy_adoption_pending
-    assert (report.applied, report.current_version, report.pending) == ((3, 4), 4, ())
+    assert (report.applied, report.current_version, report.pending) == ((3, 4, 5), 5, ())
     assert_adopted(pg_rebuilt.admin)
     assert_golden(pg_rebuilt.admin)
     again = migrate(pg_rebuilt.admin)
@@ -138,7 +138,7 @@ def test_a_legacy_database_with_only_version_one_is_adopted_then_upgraded(  # E3
     report = migrate(pg_rebuilt.admin)  # head
 
     assert report.legacy_adopted
-    assert (report.applied, report.current_version) == ((2, 3, 4), 4)
+    assert (report.applied, report.current_version) == ((2, 3, 4, 5), 5)
     assert_adopted(pg_rebuilt.admin)
     assert_golden(pg_rebuilt.admin)
 
@@ -150,7 +150,7 @@ def test_adopted_database_grants_the_runtime_role_the_version_table_read_only(
     migrate(pg_rebuilt.admin)
 
     with psycopg.connect(pg_rebuilt.app, autocommit=True) as app:
-        assert app.execute("SELECT version_num FROM rag.alembic_version").fetchall() == [("0004",)]
+        assert app.execute("SELECT version_num FROM rag.alembic_version").fetchall() == [("0005",)]
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             app.execute("DELETE FROM rag.alembic_version")
 
@@ -272,7 +272,7 @@ def test_a_crash_between_the_stamp_and_the_drop_heals_on_the_next_run(
 
     healed = migrate(pg_rebuilt.admin)
 
-    assert healed.legacy_adopted and healed.applied == (3, 4)
+    assert healed.legacy_adopted and healed.applied == (3, 4, 5)
     assert_adopted(pg_rebuilt.admin)
     assert_golden(pg_rebuilt.admin)
 
@@ -282,7 +282,7 @@ def test_a_database_with_both_records_at_the_same_revision_is_healed(pg_rebuilt:
 
     report = migrate(pg_rebuilt.admin)
 
-    assert report.legacy_adopted and report.applied == (3, 4)
+    assert report.legacy_adopted and report.applied == (3, 4, 5)
     assert_adopted(pg_rebuilt.admin)
     assert_golden(pg_rebuilt.admin)
 
@@ -329,7 +329,7 @@ def test_two_migrators_adopting_at_once_adopt_exactly_once(pg_rebuilt: PgUrls) -
         reports = [future.result(timeout=120) for future in futures]
 
     assert sorted(report.legacy_adopted for report in reports) == [False, True]
-    assert sorted(report.applied for report in reports) == [(), (3, 4)]
+    assert sorted(report.applied for report in reports) == [(), (3, 4, 5)]
     assert_adopted(pg_rebuilt.admin)
     assert_golden(pg_rebuilt.admin)
 
@@ -375,7 +375,7 @@ def test_check_reports_a_legacy_database_as_pending_and_changes_nothing(
 
     report = migrate(pg_rebuilt.admin, dry_run=True)
     assert report.legacy_adoption_pending and not report.legacy_adopted and report.has_pending
-    assert (report.current_version, report.pending) == (2, (3, 4))
+    assert (report.current_version, report.pending) == (2, (3, 4, 5))
     assert cli.main(["--check"]) == cli.EXIT_PENDING
     out = capsys.readouterr().out
 
@@ -393,7 +393,7 @@ def test_the_cli_report_line_says_it_adopted_and_a_second_check_is_clean(
     assert cli.main([]) == cli.EXIT_OK
     first = capsys.readouterr().out
     assert first.count("\n") == 1 and first.strip().endswith(ADOPTED_FACT)
-    assert "schema version 4" in first and "applied [3, 4]" in first
+    assert "schema version 5" in first and "applied [3, 4, 5]" in first
 
     assert cli.main(["--check"]) == cli.EXIT_OK
     second = capsys.readouterr().out

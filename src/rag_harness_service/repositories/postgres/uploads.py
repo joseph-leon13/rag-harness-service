@@ -13,14 +13,13 @@ from rag_harness_service.core.exceptions import JobNotFoundError
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import StoredUpload
 from rag_harness_service.repositories.base import BlobStore
-from rag_harness_service.repositories.postgres.legacy_scope import refuse_attributes
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
 
 _COLUMNS = (
     "tenant_id, job_id, content, content_type, content_sha256, submitter_clearance, "
-    "submitter_roles, recovery_count"
+    "submitter_roles, recovery_count, department, region, tags"
 )
 
 
@@ -34,6 +33,9 @@ def _to_upload(row: dict[str, Any]) -> StoredUpload:
         submitter_clearance=Classification(row["submitter_clearance"]),
         submitter_roles=frozenset(row["submitter_roles"]),
         recovery_count=row["recovery_count"],
+        department=row["department"],
+        region=row["region"],
+        tags=frozenset(row["tags"]),
     )
 
 
@@ -42,13 +44,13 @@ class PostgresBlobStore(BlobStore):
         self._db = db
 
     async def put(self, upload: StoredUpload) -> None:
-        refuse_attributes("stored upload", upload.department, upload.region, upload.tags)
         try:
             async with self._db.tenant_tx(upload.tenant_id) as cur:
                 await cur.execute(
                     "INSERT INTO rag.ingest_uploads (tenant_id, job_id, content, content_type, "
-                    "content_sha256, submitter_clearance, submitter_roles, recovery_count) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "content_sha256, submitter_clearance, submitter_roles, recovery_count, "
+                    "department, region, tags) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         upload.tenant_id,
                         upload.job_id,
@@ -58,6 +60,9 @@ class PostgresBlobStore(BlobStore):
                         upload.submitter_clearance.value,
                         sorted(upload.submitter_roles),
                         upload.recovery_count,
+                        upload.department,
+                        upload.region,
+                        sorted(upload.tags),
                     ),
                 )
         except UniqueViolation as exc:

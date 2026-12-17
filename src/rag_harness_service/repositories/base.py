@@ -302,6 +302,17 @@ class TraceRepository(NulRejectingRepository, ABC):
     @abstractmethod
     async def list_for_thread(self, tenant_id: str, thread_id: str) -> list[TraceRecord]: ...
 
+    @abstractmethod
+    async def thread_source_doc_ids(
+        self, tenant_id: str, user_id: str, thread_id: str, *, through: str | None = None
+    ) -> frozenset[str]:
+        """The document ids retrieved by `user_id`'s own answered turns of an (external) thread:
+        the union of `retrieved_doc_ids` over their traces. Two users of one tenant may share a
+        thread id, so the user filter is part of the key. `through` is a trace id: only that
+        trace and the ones before it (creation order, then trace id) count; a `through` that is
+        not one of this user's traces in the thread is a ValueError. Unscoped by design: it
+        reports what was retrieved, and the caller decides what may still be read."""
+
 
 class FeedbackRepository(NulRejectingRepository, ABC):
     @abstractmethod

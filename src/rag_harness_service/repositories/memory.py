@@ -626,6 +626,21 @@ class InMemoryTraceRepository(TraceRepository):
         ]
         return sorted(matches, key=lambda record: (record.created_at, record.trace_id))
 
+    async def thread_source_doc_ids(
+        self, tenant_id: str, user_id: str, thread_id: str, *, through: str | None = None
+    ) -> frozenset[str]:
+        turns = [
+            record
+            for record in await self.list_for_thread(tenant_id, thread_id)
+            if record.user_id == user_id
+        ]
+        if through is not None:
+            ids = [record.trace_id for record in turns]
+            if through not in ids:
+                raise ValueError(f"unknown trace for this thread and user: {through}")
+            turns = turns[: ids.index(through) + 1]
+        return frozenset(doc_id for record in turns for doc_id in record.retrieved_doc_ids)
+
 
 class InMemoryEvalDatasetRepository(EvalDatasetRepository):
     def __init__(self) -> None:

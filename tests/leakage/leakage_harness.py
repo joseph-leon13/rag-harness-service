@@ -2,7 +2,8 @@
 
 Two worlds are built for the same caller. World V holds only the documents the caller may see.
 World H holds those same documents PLUS documents hidden from the caller along one dimension
-(a higher classification, another tenant, and later department, region or a tag gate). If
+(a higher classification, another tenant, a department or region the caller does not hold, a gate
+tag the caller does not hold). If
 authorization is airtight, the caller cannot tell the worlds apart: every observation (chunk and
 document ids, scores, fused scores, per-leg ranks, confidence, modes, diagnostics apart from
 timings, the exact messages sent to the chat model, the answer, citations, the approval decision)
@@ -20,11 +21,13 @@ NATIVE scores (cosine, BM25, identifier match counts, so a shifted BM25 statisti
 though fusion only uses ranks), the stale-embedding and stale-analyzer counts, the parent-block
 read, `retrieve_only`, the query and stream responses, resume, and the exact chat-model messages.
 
-Blind spots (not covered here): Postgres (memory backend only), the department/region/tag
-dimensions (no such attributes yet), thread continuation (resume of an older turn, rewind),
-feedback, review, evals and the document endpoints. BM25 statistics are only mutation-proven for
-documents hidden by classification: the in-memory index is partitioned per tenant, so another
-tenant's documents cannot reach its statistics by construction.
+Blind spots (not covered here): Postgres twin worlds (the backend-parity suite in
+tests/contract compares both backends against an oracle instead), the "held attribute" direction
+(a caller who DOES hold the attribute sees the document: tests/contract), thread continuation
+(resume of an older turn, rewind), feedback, review, evals and the document endpoints. BM25
+statistics are mutation-proven for documents hidden by classification and by attributes: the
+in-memory index is partitioned per tenant, so another tenant's documents cannot reach its
+statistics by construction.
 """
 
 from collections.abc import Callable, Iterator
@@ -33,6 +36,7 @@ from dataclasses import dataclass, field, is_dataclass
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
+from rag_harness_service.authz.predicate import DocAttributes
 from rag_harness_service.core.security.identity import Classification, Identity
 from rag_harness_service.gateway.embeddings import embedding_identity
 from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
@@ -69,10 +73,17 @@ VOLATILE_KEYS = frozenset({"total_ms", "duration_ms", "trace_id", "turn_id"})
 
 @dataclass(frozen=True)
 class Placement:
-    """Where a document is stored: its tenant and its classification."""
+    """Where a document is stored: its tenant, its classification and its attributes."""
 
     tenant_id: str
     classification: Classification
+    department: str | None = None
+    region: str | None = None
+    tags: frozenset[str] = frozenset()
+
+    @property
+    def has_attributes(self) -> bool:
+        return self.department is not None or self.region is not None or bool(self.tags)
 
     @property
     def uploader(self) -> Identity:
@@ -111,6 +122,43 @@ DIMENSIONS: dict[str, Dimension] = {
             Placement(OTHER_TENANT, Classification.PUBLIC),
         ),
     ),
+    # the caller holds no department, region or tag: classification is readable, only the
+    # attribute hides these (round-robin over values the caller does not hold)
+    "department": Dimension(
+        name="department",
+        caller=CALLER,
+        visible=Placement(CALLER_TENANT, Classification.INTERNAL),
+        hidden=(
+            Placement(CALLER_TENANT, Classification.INTERNAL, department="sales"),
+            Placement(CALLER_TENANT, Classification.PUBLIC, department="legal"),
+        ),
+    ),
+    "region": Dimension(
+        name="region",
+        caller=CALLER,
+        visible=Placement(CALLER_TENANT, Classification.INTERNAL),
+        hidden=(
+            Placement(CALLER_TENANT, Classification.INTERNAL, region="emea"),
+            Placement(CALLER_TENANT, Classification.PUBLIC, region="apac"),
+        ),
+    ),
+    "tag_gate": Dimension(
+        name="tag_gate",
+        caller=CALLER,
+        visible=Placement(CALLER_TENANT, Classification.INTERNAL),
+        hidden=(
+            Placement(CALLER_TENANT, Classification.INTERNAL, tags=frozenset({"legal-hold"})),
+            Placement(CALLER_TENANT, Classification.PUBLIC, tags=frozenset({"hr-only", "plain"})),
+        ),
+    ),
+}
+
+# What a caller holding every hidden attribute above would claim: a mutant that "forgets" the
+# attribute rules reads with this.
+ALL_ATTRIBUTES = {
+    "departments": frozenset({"sales", "legal"}),
+    "regions": frozenset({"emea", "apac"}),
+    "tags": frozenset({"legal-hold", "hr-only", "plain"}),
 }
 
 
@@ -130,7 +178,7 @@ class RawDoc:
 
     doc_id: str
     text: str
-    kind: str  # "stale_embedding" | "stale_analyzer" | "parented"
+    kind: str  # "stale_embedding" | "stale_analyzer" | "parented" | "plain"
 
 
 @dataclass(frozen=True)
@@ -237,6 +285,11 @@ class World:
     ingested: list[str] = field(default_factory=list)
 
     async def ingest(self, doc: Doc, placement: Placement) -> None:
+        if placement.has_attributes:
+            # ingestion does not carry document attributes yet: write the chunk straight to the
+            # repository, built exactly as a plain ingested chunk would be
+            await self.ingest_raw(RawDoc(doc.doc_id, doc.text, "plain"), placement)
+            return
         job = await self.ingestion.submit(
             placement.uploader,
             filename=f"{doc.doc_id}.txt",
@@ -280,6 +333,9 @@ def raw_chunk(stack: Stack, raw: RawDoc, placement: Placement) -> tuple[ChunkRec
         term_count=term_count,
         identifiers=analyzer.identifiers(raw.text),
         parent_id="p1" if raw.kind == "parented" else None,
+        department=placement.department,
+        region=placement.region,
+        tags=placement.tags,
     )
     parents = [ParentBlock("p1", f"parent block of {raw.doc_id}: {raw.text}")]
     return chunk, parents if raw.kind == "parented" else []
@@ -536,7 +592,13 @@ def dense_ignores_scope(patcher: Any) -> Iterator[None]:
         hits = []
         for tenant in list(self._store):
             hits.extend(
-                await original(self, tenant, query_embedding, scope=scope_for(tenant), **kwargs)
+                await original(
+                    self,
+                    tenant,
+                    query_embedding,
+                    scope=scope_for(tenant, **ALL_ATTRIBUTES),
+                    **kwargs,
+                )
             )
         hits.sort(key=lambda hit: (-hit.score, hit.chunk.chunk_id))
         return hits[: kwargs["top_k"]]
@@ -552,10 +614,14 @@ def lexical_legs_ignore_classification(patcher: Any) -> Iterator[None]:
     identifiers = InMemoryVectorRepository.search_identifiers
 
     async def leaky_lexical(self, *args, scope, **kwargs):
-        return await lexical(self, *args, scope=scope_for(scope.tenant_id), **kwargs)
+        return await lexical(
+            self, *args, scope=scope_for(scope.tenant_id, **ALL_ATTRIBUTES), **kwargs
+        )
 
     async def leaky_identifiers(self, *args, scope, **kwargs):
-        return await identifiers(self, *args, scope=scope_for(scope.tenant_id), **kwargs)
+        return await identifiers(
+            self, *args, scope=scope_for(scope.tenant_id, **ALL_ATTRIBUTES), **kwargs
+        )
 
     patcher.setattr(InMemoryVectorRepository, "search_lexical", leaky_lexical)
     patcher.setattr(InMemoryVectorRepository, "search_identifiers", leaky_identifiers)
@@ -570,12 +636,18 @@ def stale_counts_ignore_scope(patcher: Any) -> Iterator[None]:
 
     async def leaky_analyzer(self, tenant_id, *, scope, **kwargs):
         return sum(
-            [await analyzer(self, t, scope=scope_for(t), **kwargs) for t in list(self._store)]
+            [
+                await analyzer(self, t, scope=scope_for(t, **ALL_ATTRIBUTES), **kwargs)
+                for t in list(self._store)
+            ]
         )
 
     async def leaky_embeddings(self, tenant_id, *, scope, **kwargs):
         return sum(
-            [await embeddings(self, t, scope=scope_for(t), **kwargs) for t in list(self._store)]
+            [
+                await embeddings(self, t, scope=scope_for(t, **ALL_ATTRIBUTES), **kwargs)
+                for t in list(self._store)
+            ]
         )
 
     patcher.setattr(InMemoryVectorRepository, "count_stale_analyzer", leaky_analyzer)
@@ -591,7 +663,9 @@ def parents_ignore_scope(patcher: Any) -> Iterator[None]:
     async def leaky(self, tenant_id, keys, *, scope):
         found: dict = {}
         for tenant in list(self._store):
-            found.update(await original(self, tenant, keys, scope=scope_for(tenant)))
+            found.update(
+                await original(self, tenant, keys, scope=scope_for(tenant, **ALL_ATTRIBUTES))
+            )
         return found
 
     patcher.setattr(InMemoryVectorRepository, "get_parent_blocks", leaky)
@@ -645,7 +719,9 @@ def _widened_statistics(patcher: Any, *, count: bool, frequency: bool) -> None:
     async def stash_every_document(self, tenant_id, terms, **kwargs):
         # the repository filters before the index sees the entries, so the mutant keeps its own
         # unfiltered copy to compute the widened statistics from
-        state["entries"] = visible_entries(self._store, tenant_id, scope_for(tenant_id))
+        state["entries"] = visible_entries(
+            self._store, tenant_id, scope_for(tenant_id, **ALL_ATTRIBUTES)
+        )
         return await repository_search(self, tenant_id, terms, **kwargs)
 
     patcher.setattr(InMemoryVectorRepository, "search_lexical", stash_every_document)
@@ -668,6 +744,23 @@ def bm25_df_over_hidden(patcher: Any) -> Iterator[None]:
     yield
 
 
+@contextmanager
+def dense_ignores_attributes(patcher: Any) -> Iterator[None]:
+    """Mutant: the in-memory dense search applies the classification rule but drops the
+    department, region and tag-gate rules (it reads as if the caller held every attribute)."""
+    original = InMemoryVectorRepository.search
+
+    async def blind(self, tenant_id, query_embedding, *, scope, **kwargs):
+        clearance = max(
+            (c for c in Classification if scope.allows(DocAttributes(c))), key=lambda c: c.rank
+        )
+        wide = scope_for(tenant_id, clearance, **ALL_ATTRIBUTES)
+        return await original(self, tenant_id, query_embedding, scope=wide, **kwargs)
+
+    patcher.setattr(InMemoryVectorRepository, "search", blind)
+    yield
+
+
 @dataclass(frozen=True)
 class Mutant:
     install: Callable[[Any], Any]  # context manager taking a pytest monkeypatch
@@ -680,11 +773,14 @@ class Mutant:
     reaches_answers: bool = True
 
 
-BOTH = ("classification", "tenant")
+ATTRIBUTES = ("department", "region", "tag_gate")
+BOTH = ("classification", "tenant", *ATTRIBUTES)
+CLASSIFICATION_AND_ATTRIBUTES = ("classification", *ATTRIBUTES)
 MUTANTS: dict[str, Mutant] = {
+    "dense ignores attribute rules on memory": Mutant(dense_ignores_attributes, ATTRIBUTES),
     "dense ignores scope on memory": Mutant(dense_ignores_scope, BOTH),
     "lexical legs ignore classification on memory": Mutant(
-        lexical_legs_ignore_classification, ("classification",)
+        lexical_legs_ignore_classification, CLASSIFICATION_AND_ATTRIBUTES
     ),
     "stale counts ignore scope": Mutant(
         stale_counts_ignore_scope, BOTH, ("stale_and_parented_hidden_documents",)
@@ -697,13 +793,13 @@ MUTANTS: dict[str, Mutant] = {
     ),
     "BM25 N and avgdl over hidden docs": Mutant(
         bm25_n_and_avgdl_over_hidden,
-        ("classification",),
+        CLASSIFICATION_AND_ATTRIBUTES,
         ("rare_term_shifts_bm25_statistics",),
         reaches_answers=False,
     ),
     "BM25 df over hidden docs": Mutant(
         bm25_df_over_hidden,
-        ("classification",),
+        CLASSIFICATION_AND_ATTRIBUTES,
         ("rare_term_shifts_bm25_statistics",),
         reaches_answers=False,
     ),

@@ -78,12 +78,12 @@ def copy_versions(destination: Path) -> Path:
     return destination
 
 
-PROBE_REVISION = '''"""0005_probe: a test-only pending revision."""
+PROBE_REVISION = '''"""0006_probe: a test-only pending revision."""
 
 from alembic import op
 
-revision = "0005"
-down_revision = "0004"
+revision = "0006"
+down_revision = "0005"
 branch_labels = None
 depends_on = None
 
@@ -126,7 +126,7 @@ def test_target_stops_at_the_requested_revision_and_the_next_run_continues(
 
     second = migrate(pg_rebuilt.admin)
 
-    assert (second.applied, second.current_version) == ((2, 3, 4), 4)
+    assert (second.applied, second.current_version) == ((2, 3, 4, 5), 5)
 
 
 def test_an_unknown_target_is_refused_before_anything_is_created(pg_rebuilt: PgUrls) -> None:
@@ -138,7 +138,9 @@ def test_an_unknown_target_is_refused_before_anything_is_created(pg_rebuilt: PgU
 def test_a_dry_run_reports_everything_pending_and_creates_nothing(pg_rebuilt: PgUrls) -> None:
     report = migrate(pg_rebuilt.admin, dry_run=True)
 
-    assert report.applied == () and report.pending == (1, 2, 3, 4) and report.current_version == 0
+    assert (
+        report.applied == () and report.pending == (1, 2, 3, 4, 5) and report.current_version == 0
+    )
     assert report.checkpointer_version is None and report.checkpointer_pending
     assert not schema_rag_exists(pg_rebuilt.admin)
 
@@ -278,13 +280,13 @@ def test_check_exits_one_and_changes_nothing_when_a_revision_is_pending(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     versions = copy_versions(tmp_path / "versions")
-    (versions / "0005_probe.py").write_text(PROBE_REVISION, encoding="utf-8")
+    (versions / "0006_probe.py").write_text(PROBE_REVISION, encoding="utf-8")
     use_versions_dir(monkeypatch, versions)
     monkeypatch.setenv("MIGRATION_DATABASE_URL", pg_migrated.admin)
 
     assert cli.main(["--check"]) == 1
 
-    assert "pending [5]" in capsys.readouterr().out
+    assert "pending [6]" in capsys.readouterr().out
     assert recorded_revisions(pg_migrated.admin) == [HEAD]
 
 
@@ -310,7 +312,7 @@ def test_a_failing_revision_rolls_back_alone_and_the_next_run_heals(  # U1
     assert recorded_revisions(pg_rebuilt.admin) == ["0001"]
     assert sweep_signatures(pg_rebuilt.admin) == ["p_lease_seconds double precision, p_error text"]
     healed = migrate(pg_rebuilt.admin)
-    assert healed.applied == (2, 3, 4)
+    assert healed.applied == (2, 3, 4, 5)
     assert sweep_signatures(pg_rebuilt.admin) == ["p_lease_seconds double precision"]
 
 
@@ -461,8 +463,8 @@ def test_an_unexpected_error_exits_with_the_error_code_not_the_pending_code(
     """A revision whose down_revision names nothing raises KeyError inside Alembic. Python's
     traceback exit code is 1, which --check reads as 'a migration is pending'."""
     versions = copy_versions(tmp_path / "versions")
-    orphan = PROBE_REVISION.replace('down_revision = "0004"', 'down_revision = "0099"')
-    (versions / "0005_orphan.py").write_text(orphan, encoding="utf-8")
+    orphan = PROBE_REVISION.replace('down_revision = "0005"', 'down_revision = "0099"')
+    (versions / "0006_orphan.py").write_text(orphan, encoding="utf-8")
     use_versions_dir(monkeypatch, versions)
     monkeypatch.setenv("MIGRATION_DATABASE_URL", pg_migrated.admin)
 

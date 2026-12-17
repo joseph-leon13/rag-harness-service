@@ -178,6 +178,24 @@ class PostgresTraceRepository(TraceRepository):
             )
             return [_trace_from_row(row) for row in await cur.fetchall()]
 
+    async def thread_source_doc_ids(
+        self, tenant_id: str, user_id: str, thread_id: str, *, through: str | None = None
+    ) -> frozenset[str]:
+        async with self._db.tenant_tx(tenant_id) as cur:
+            await cur.execute(
+                "SELECT trace_id, retrieved_doc_ids FROM rag.traces "
+                "WHERE tenant_id = %s AND user_id = %s AND thread_id = %s "
+                "ORDER BY created_at, trace_id",  # trace_id is COLLATE "C": codepoint order
+                (tenant_id, user_id, thread_id),
+            )
+            turns = await cur.fetchall()
+        if through is not None:
+            ids = [row["trace_id"] for row in turns]
+            if through not in ids:
+                raise ValueError(f"unknown trace for this thread and user: {through}")
+            turns = turns[: ids.index(through) + 1]
+        return frozenset(doc_id for row in turns for doc_id in row["retrieved_doc_ids"])
+
 
 class PostgresEvalDatasetRepository(EvalDatasetRepository):
     def __init__(self, db: "PostgresDatabase") -> None:

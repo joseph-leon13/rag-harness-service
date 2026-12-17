@@ -35,7 +35,7 @@ from tests.pgtest import PgUrls
 
 pytestmark = pytest.mark.postgres
 
-GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0004.json"
+GOLDEN_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "schema" / "schema_0005.json"
 SCRATCH_SCHEMA = "rag_meta"
 # Tables that deliberately carry no tenant column, hence no RLS. The version ledger is excluded
 # from the catalog snapshot by name; it is listed so the allowlist is the one place to read.
@@ -239,14 +239,14 @@ def test_authoring_fallback_cannot_write_so_raw_stamp_and_downgrade_change_nothi
     # state (the head revision) whether or not the write is refused, so a regression of the
     # read-only setting cannot corrupt the shared database.
     with pytest.raises(sa.exc.DBAPIError) as raised:
-        command.stamp(config, "0004", purge=True)
+        command.stamp(config, "0005", purge=True)
     assert isinstance(raised.value.orig, psycopg.errors.ReadOnlySqlTransaction)
     with pytest.raises(NotImplementedError):
         command.downgrade(config, "0001")
 
     with psycopg.connect(pg_migrated.admin) as conn:
         rows = conn.execute("SELECT version_num FROM rag.alembic_version").fetchall()
-    assert rows == [("0004",)]
+    assert rows == [("0005",)]
 
 
 def test_the_scratch_schema_never_survives(pg_migrated: PgUrls) -> None:

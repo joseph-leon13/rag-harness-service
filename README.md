@@ -240,7 +240,7 @@ exits 1 if anything is pending) applies the Alembic revisions in
 `src/rag_harness_service/migrations/versions/` and then the LangGraph checkpointer tables as the
 owner role, under an advisory lock, one transaction per revision. Revisions are hand-written,
 frozen and forward-only (a downgrade raises); a committed catalog snapshot
-(`tests/fixtures/schema/schema_0004.json`) pins what the revisions up to `0004` must build. It
+(`tests/fixtures/schema/schema_0005.json`) pins what the revisions up to `0005` must build. It
 refuses a database it cannot classify: tables without a revision record or a revision this build
 does not know. A database left by the earlier numbered-SQL runner (ledger `rag.schema_migrations`)
 is adopted once, in place, and the report line says so: the ledger must hold exactly the known
@@ -386,9 +386,10 @@ headers; those come from the token claims: `sub` (user), `tenant_id`, `clearance
 classification: `public < internal < confidential < restricted`), `roles` (list) and `exp`.
 Optional attribute claims: `department` and `region` (a string or a list of strings) and `tags`
 (a list). Each value must match `^[a-z0-9][a-z0-9._-]{0,63}$`, at most 32 per claim; anything
-malformed is `401`. They are carried on the identity but not yet used for visibility on the
-Postgres backend (a document that carries attributes is refused there until the storage change
-lands).
+malformed is `401`. Documents can carry the same three attributes; visibility is enforced the
+same way on both backends by the policy (`AUTHZ_POLICY`), and an attribute-free document is
+visible exactly as before. The ingest API does not set document attributes yet, so today every
+ingested document is attribute-free.
 A missing or invalid token is `401` with `WWW-Authenticate: Bearer`.
 
 Mint a development token (refuses outside `ENVIRONMENT=development`; reads `JWT_SECRET` from the

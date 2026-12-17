@@ -16,7 +16,6 @@ from rag_harness_service.core.exceptions import IngestCapacityError, JobNotFound
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import IngestJob, JobStatus
 from rag_harness_service.repositories.base import JobRepository
-from rag_harness_service.repositories.postgres.legacy_scope import refuse_attributes
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -24,7 +23,7 @@ if TYPE_CHECKING:
 _ACTIVE = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 _COLUMNS = (
     "job_id, tenant_id, user_id, doc_id, source_name, classification, status, error, "
-    "chunk_count, created_at, updated_at"
+    "chunk_count, created_at, updated_at, department, region, tags"
 )
 
 
@@ -41,6 +40,9 @@ def _to_job(row: dict[str, Any]) -> IngestJob:
         updated_at=row["updated_at"],
         error=row["error"],
         chunk_count=row["chunk_count"],
+        department=row["department"],
+        region=row["region"],
+        tags=frozenset(row["tags"]),
     )
 
 
@@ -49,7 +51,6 @@ class PostgresJobRepository(JobRepository):
         self._db = db
 
     async def create(self, job: IngestJob, *, max_active_per_tenant: int | None = None) -> None:
-        refuse_attributes("ingest job", job.department, job.region, job.tags)
         try:
             async with self._db.tenant_tx(job.tenant_id) as cur:
                 # Serializes this tenant's creates: the count below then sees every committed
@@ -79,7 +80,8 @@ class PostgresJobRepository(JobRepository):
                 await cur.execute(
                     "INSERT INTO rag.ingest_jobs (tenant_id, job_id, user_id, doc_id, "
                     "source_name, classification, status, error, chunk_count, created_at, "
-                    "updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "updated_at, department, region, tags) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         job.tenant_id,
                         job.job_id,
@@ -92,6 +94,9 @@ class PostgresJobRepository(JobRepository):
                         job.chunk_count,
                         job.created_at,
                         job.updated_at,
+                        job.department,
+                        job.region,
+                        sorted(job.tags),
                     ),
                 )
         except UniqueViolation as exc:  # lost a race on the primary key despite the lock

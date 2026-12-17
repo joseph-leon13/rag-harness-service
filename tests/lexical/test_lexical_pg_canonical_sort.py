@@ -10,7 +10,8 @@ import random
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import LexicalTerm
 from rag_harness_service.repositories.base import Bm25Params
-from rag_harness_service.repositories.postgres import lexical
+from rag_harness_service.repositories.postgres import visible
+from tests.authzhelpers import scope_for
 
 
 def row(doc_id: str, chunk_id: str, score: float) -> dict:
@@ -20,6 +21,9 @@ def row(doc_id: str, chunk_id: str, score: float) -> dict:
         "text": "t",
         "embedding": [1.0, 0.0],
         "classification": "public",
+        "department": None,
+        "region": None,
+        "tags": [],
         "metadata": {},
         "embedding_model": "m",
         "analyzer_version": "a1-x",
@@ -45,14 +49,14 @@ class ShuffledCursor:
 
 def search(rows: list[dict], top_k: int) -> list[tuple[str, str]]:
     hits = asyncio.run(
-        lexical.search_lexical(
+        visible.search_lexical(
             ShuffledCursor(rows),
             "t",
             [LexicalTerm(key="x", members=("x",))],
             analyzer_version="a1-x",
             embedding_model="m",
             query_embedding=[1.0, 0.0],
-            allowed_classifications=frozenset({Classification.PUBLIC}),
+            scope=scope_for("t", Classification.PUBLIC),
             top_k=top_k,
             params=Bm25Params(k1=1.2, b=0.75),
         )

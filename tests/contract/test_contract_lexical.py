@@ -16,7 +16,7 @@ from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.core.text import UnstorableTextError
 from rag_harness_service.models.domain import IdentifierOccurrence, LexicalTerm
 from rag_harness_service.repositories.base import Bm25Params
-from tests.authzhelpers import scope_allowing
+from tests.authzhelpers import scope_allowing, scope_for
 from tests.lexicalhelpers import (
     DIM,
     MODEL,
@@ -199,8 +199,27 @@ async def other_model_document(repo, tenant):
     await put(repo, tenant, "other", chunks)
 
 
+async def attribute_hidden_document(repo, tenant, **attributes):
+    """A PUBLIC document the test principal (clearance only, no attributes) cannot read."""
+    chunks = [
+        dataclasses.replace(
+            indexed_chunk(tenant, "scoped", i, "timeout timeout retry server " * 3), **attributes
+        )
+        for i in range(6)
+    ]
+    await put(repo, tenant, "scoped", chunks)
+
+
 ADDITIONS = {
     "restricted_same_tenant": lambda repo: dense_restricted_document(repo, "t1"),
+    "other_department": lambda repo: attribute_hidden_document(repo, "t1", department="sales"),
+    "other_region": lambda repo: attribute_hidden_document(repo, "t1", region="emea"),
+    "gate_tag_not_held": lambda repo: attribute_hidden_document(
+        repo, "t1", tags=frozenset({"legal-hold"})
+    ),
+    "every_hiding_dimension_at_once": lambda repo: attribute_hidden_document(
+        repo, "t1", department="sales", region="emea", tags=frozenset({"hr-only", "plain"})
+    ),
     "same_document_in_another_tenant": lambda repo: dense_restricted_document(repo, "t2"),
     "stale_analyzer": lambda repo: stale_analyzer_document(repo, "t1"),
     "another_embedding_model": lambda repo: other_model_document(repo, "t1"),
@@ -227,6 +246,40 @@ async def test_a_document_the_user_cannot_search_never_moves_a_score(repos, addi
         (h.chunk.chunk_id, h.score) for h in before_ids[0]
     ]
     assert any(before)  # the comparison above is not vacuous
+
+
+async def test_holding_the_attribute_brings_the_document_into_the_statistics(repos):
+    """The other direction of the invariance: a principal who holds the department sees the
+    document, and every statistic is then the brute-force one over the corpus plus that document."""
+    repo = repos.vectors
+    chunks = await load_corpus(repo)
+    await attribute_hidden_document(repo, "t1", department="sales")
+    scoped = [
+        dataclasses.replace(
+            indexed_chunk("t1", "scoped", i, "timeout timeout retry server " * 3),
+            department="sales",
+        )
+        for i in range(6)
+    ]
+    terms = terms_of("timeout server")
+    holder = scope_for("t1", Classification.INTERNAL, departments=frozenset({"sales"}))
+
+    hits = await repo.search_lexical(
+        "t1",
+        terms,
+        analyzer_version=analyzer().version,
+        embedding_model=MODEL,
+        query_embedding=QUERY,
+        scope=holder,
+        top_k=1000,
+        params=PARAMS[0],
+    )
+
+    assert_rankings_equivalent(
+        hits, brute_force([*chunks, *scoped], terms, allowed=LOW, k1=1.2, b=0.75)
+    )
+    assert any(hit.chunk.doc_id == "scoped" for hit in hits)
+    assert all(hit.chunk.department in (None, "sales") for hit in hits)
 
 
 async def test_reclassifying_a_document_changes_its_visibility_and_the_statistics(repos):

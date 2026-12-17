@@ -818,6 +818,36 @@
             "not_null": false,
             "position": 12,
             "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "department",
+            "not_null": false,
+            "position": 13,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "region",
+            "not_null": false,
+            "position": 14,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "tags",
+            "not_null": true,
+            "position": 15,
+            "type": "text[]"
           }
         ],
         "constraints": {
@@ -832,6 +862,13 @@
             "deferrable": false,
             "deferred": false,
             "definition": "CHECK (classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "documents_department_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (department IS NULL OR department ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
             "type": "c",
             "validated": true
           },
@@ -854,6 +891,20 @@
             "deferred": false,
             "definition": "PRIMARY KEY (tenant_id, doc_id)",
             "type": "p",
+            "validated": true
+          },
+          "documents_region_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (region IS NULL OR region ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
+            "type": "c",
+            "validated": true
+          },
+          "documents_tags_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (cardinality(tags) <= 32 AND array_position(tags, NULL::text) IS NULL AND array_position(tags, ''::text) IS NULL AND strpos(array_to_string(tags, ''::text), ' '::text) = 0 AND (cardinality(tags) = 0 OR array_to_string(tags, ' '::text) ~ '^[a-z0-9][a-z0-9._-]{0,63}( [a-z0-9][a-z0-9._-]{0,63})*$'::text))",
+            "type": "c",
             "validated": true
           }
         },
@@ -1639,6 +1690,36 @@
             "not_null": true,
             "position": 12,
             "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "department",
+            "not_null": false,
+            "position": 13,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "region",
+            "not_null": false,
+            "position": 14,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "tags",
+            "not_null": true,
+            "position": 15,
+            "type": "text[]"
           }
         ],
         "constraints": {
@@ -1649,6 +1730,13 @@
             "type": "c",
             "validated": true
           },
+          "ingest_jobs_department_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (department IS NULL OR department ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
+            "type": "c",
+            "validated": true
+          },
           "ingest_jobs_pkey": {
             "deferrable": false,
             "deferred": false,
@@ -1656,10 +1744,24 @@
             "type": "p",
             "validated": true
           },
+          "ingest_jobs_region_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (region IS NULL OR region ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
+            "type": "c",
+            "validated": true
+          },
           "ingest_jobs_status_check": {
             "deferrable": false,
             "deferred": false,
             "definition": "CHECK (status = ANY (ARRAY['queued'::text, 'running'::text, 'failed'::text, 'completed'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_jobs_tags_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (cardinality(tags) <= 32 AND array_position(tags, NULL::text) IS NULL AND array_position(tags, ''::text) IS NULL AND strpos(array_to_string(tags, ''::text), ' '::text) = 0 AND (cardinality(tags) = 0 OR array_to_string(tags, ' '::text) ~ '^[a-z0-9][a-z0-9._-]{0,63}( [a-z0-9][a-z0-9._-]{0,63})*$'::text))",
             "type": "c",
             "validated": true
           }
@@ -1807,6 +1909,36 @@
             "not_null": true,
             "position": 9,
             "type": "timestamp with time zone"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "department",
+            "not_null": false,
+            "position": 10,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "region",
+            "not_null": false,
+            "position": 11,
+            "type": "text"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "tags",
+            "not_null": true,
+            "position": 12,
+            "type": "text[]"
           }
         ],
         "constraints": {
@@ -1814,6 +1946,13 @@
             "deferrable": false,
             "deferred": false,
             "definition": "CHECK (submitter_clearance = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'restricted'::text]))",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_uploads_department_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (department IS NULL OR department ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
             "type": "c",
             "validated": true
           },
@@ -1838,10 +1977,24 @@
             "type": "c",
             "validated": true
           },
+          "ingest_uploads_region_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (region IS NULL OR region ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text)",
+            "type": "c",
+            "validated": true
+          },
           "ingest_uploads_sha256_check": {
             "deferrable": false,
             "deferred": false,
             "definition": "CHECK (content_sha256 ~ '^[0-9a-f]{64}$'::text)",
+            "type": "c",
+            "validated": true
+          },
+          "ingest_uploads_tags_check": {
+            "deferrable": false,
+            "deferred": false,
+            "definition": "CHECK (cardinality(tags) <= 32 AND array_position(tags, NULL::text) IS NULL AND array_position(tags, ''::text) IS NULL AND strpos(array_to_string(tags, ''::text), ' '::text) = 0 AND (cardinality(tags) = 0 OR array_to_string(tags, ' '::text) ~ '^[a-z0-9][a-z0-9._-]{0,63}( [a-z0-9][a-z0-9._-]{0,63})*$'::text))",
             "type": "c",
             "validated": true
           }

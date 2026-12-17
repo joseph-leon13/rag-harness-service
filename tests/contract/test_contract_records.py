@@ -416,3 +416,59 @@ async def test_concurrent_episode_writes_respect_the_bound(repos) -> None:
     memory = episodes_with_bound(repos, 3)
     await asyncio.gather(*(memory.record(make_episode(f"t{n}", offset=n)) for n in range(10)))
     assert len(await memory.recent("tenant-a", "user-1", limit=50)) == 3
+
+
+# ----------------------------------------------------------- thread sources (documents retrieved)
+
+
+async def seed_thread(repos) -> None:
+    traces = repos.traces
+    await traces.save(make_trace("a1", retrieved_doc_ids=("d1", "d2"), created_at=T0))
+    await traces.save(
+        make_trace("a2", retrieved_doc_ids=("d2", "d3"), created_at=T0 + timedelta(minutes=1))
+    )
+    await traces.save(
+        make_trace(
+            "b1",
+            user_id="user-2",
+            retrieved_doc_ids=("other-user",),
+            created_at=T0 + timedelta(seconds=30),
+        )
+    )
+    await traces.save(make_trace("t2", thread_id="th2", retrieved_doc_ids=("other-thread",)))
+    await traces.save(make_trace("x1", tenant_id="tenant-b", retrieved_doc_ids=("other-tenant",)))
+
+
+async def test_thread_sources_are_the_users_own_retrieved_documents_of_that_thread(repos):
+    await seed_thread(repos)
+
+    sources = await repos.traces.thread_source_doc_ids("tenant-a", "user-1", "th1")
+
+    assert sources == {"d1", "d2", "d3"}  # not user-2's, not another thread's or tenant's
+
+
+async def test_thread_sources_through_a_trace_stop_at_that_trace(repos):
+    await seed_thread(repos)
+
+    through = await repos.traces.thread_source_doc_ids("tenant-a", "user-1", "th1", through="a1")
+
+    assert through == {"d1", "d2"}
+
+
+async def test_thread_sources_of_an_unknown_thread_user_or_tenant_are_empty(repos):
+    await seed_thread(repos)
+    traces = repos.traces
+
+    assert await traces.thread_source_doc_ids("tenant-a", "user-1", "nope") == frozenset()
+    assert await traces.thread_source_doc_ids("tenant-a", "nobody", "th1") == frozenset()
+    assert await traces.thread_source_doc_ids("tenant-c", "user-1", "th1") == frozenset()
+
+
+@pytest.mark.parametrize("through", ["missing", "b1", "t2", "x1"])
+async def test_thread_sources_refuse_a_through_trace_that_is_not_this_users_in_this_thread(
+    repos, through
+):
+    await seed_thread(repos)
+
+    with pytest.raises(ValueError, match="unknown trace"):
+        await repos.traces.thread_source_doc_ids("tenant-a", "user-1", "th1", through=through)

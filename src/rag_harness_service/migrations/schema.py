@@ -32,6 +32,41 @@ def _timestamp(name: str, *, nullable: bool = False, server_default=None) -> sa.
     )
 
 
+# Document attributes (revision 0005): the same value rule as the application's attribute check.
+ATTRIBUTE_VALUE = "[a-z0-9][a-z0-9._-]{0,63}"
+
+
+def _attribute_columns() -> list[sa.Column]:
+    return [
+        sa.Column("department", sa.Text(), nullable=True),
+        sa.Column("region", sa.Text(), nullable=True),
+        sa.Column(
+            "tags",
+            postgresql.ARRAY(sa.Text()),
+            nullable=False,
+            server_default=sa.text("'{}'::text[]"),
+        ),
+    ]
+
+
+def _attribute_checks(table: str) -> list[sa.CheckConstraint]:
+    scalars = [
+        sa.CheckConstraint(
+            f"{column} IS NULL OR {column} ~ '^{ATTRIBUTE_VALUE}$'",
+            name=f"{table}_{column}_check",
+        )
+        for column in ("department", "region")
+    ]
+    tags = sa.CheckConstraint(
+        "cardinality(tags) <= 32 AND array_position(tags, NULL) IS NULL "
+        "AND array_position(tags, '') IS NULL AND strpos(array_to_string(tags, ''), ' ') = 0 "
+        f"AND (cardinality(tags) = 0 OR array_to_string(tags, ' ') "
+        f"~ '^{ATTRIBUTE_VALUE}( {ATTRIBUTE_VALUE})*$')",
+        name=f"{table}_tags_check",
+    )
+    return [*scalars, tags]
+
+
 documents = sa.Table(
     "documents",
     metadata,
@@ -47,6 +82,7 @@ documents = sa.Table(
     _timestamp("updated_at"),
     sa.Column("analyzer_version", sa.Text(), nullable=True),
     sa.Column("chunker_version", sa.Text(), nullable=True),
+    *_attribute_columns(),
     sa.PrimaryKeyConstraint("tenant_id", "doc_id", name="documents_pkey"),
     sa.CheckConstraint(
         f"classification IN {CLASSIFICATIONS}", name="documents_classification_check"
@@ -54,6 +90,7 @@ documents = sa.Table(
     sa.CheckConstraint("embedding_model <> ''", name="documents_embedding_model_check"),
     sa.CheckConstraint("embedding_dim BETWEEN 1 AND 16000", name="documents_embedding_dim_check"),
     sa.CheckConstraint("chunk_count >= 1", name="documents_chunk_count_check"),
+    *_attribute_checks("documents"),
 )
 
 chunk_parents = sa.Table(
@@ -170,6 +207,7 @@ ingest_jobs = sa.Table(
     _timestamp("created_at"),
     _timestamp("updated_at"),
     _timestamp("lease_at", server_default=sa.text("now()")),  # DB clock only
+    *_attribute_columns(),
     sa.PrimaryKeyConstraint("tenant_id", "job_id", name="ingest_jobs_pkey"),
     sa.CheckConstraint(
         f"classification IN {CLASSIFICATIONS}", name="ingest_jobs_classification_check"
@@ -177,6 +215,7 @@ ingest_jobs = sa.Table(
     sa.CheckConstraint(
         "status IN ('queued','running','failed','completed')", name="ingest_jobs_status_check"
     ),
+    *_attribute_checks("ingest_jobs"),
     sa.Index(
         "ingest_jobs_active_idx",
         "tenant_id",
@@ -203,6 +242,7 @@ ingest_uploads = sa.Table(
     sa.Column(
         "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
     ),
+    *_attribute_columns(),
     sa.PrimaryKeyConstraint("tenant_id", "job_id", name="ingest_uploads_pkey"),
     sa.ForeignKeyConstraint(
         ["tenant_id", "job_id"],
@@ -215,6 +255,7 @@ ingest_uploads = sa.Table(
         f"submitter_clearance IN {CLASSIFICATIONS}", name="ingest_uploads_clearance_check"
     ),
     sa.CheckConstraint("recovery_count >= 0", name="ingest_uploads_recovery_count_check"),
+    *_attribute_checks("ingest_uploads"),
 )
 
 traces = sa.Table(
