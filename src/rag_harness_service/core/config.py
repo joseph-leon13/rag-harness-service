@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     jwt_issuer: str | None = None
     jwt_leeway_seconds: int = Field(default=30, ge=0, le=300)
     admin_role: str = "admin"
+    # Authorization policy: a built-in name ("builtin:default") or a path to a policy YAML.
+    authz_policy: str = "builtin:default"
 
     # Gateway: the only way this service reaches a model. Both or neither (an unset pair is valid
     # for Settings alone; the real provider refuses to be built without them).

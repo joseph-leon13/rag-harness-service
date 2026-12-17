@@ -123,3 +123,28 @@ class IngestCapacityError(ServiceError):
 
 class ServiceUnavailableError(ServiceError):
     code, http_status = "SERVICE_UNAVAILABLE", 503
+
+
+class ThreadStaleError(ConflictError):
+    code = "THREAD_STALE"
+
+
+# What a caller sees for a resource that is missing OR that they may not read: one constructor, so
+# the two cases cannot drift apart. kind -> (error class, message, name of the id in `details`).
+_UNAVAILABLE: dict[str, tuple[type[NotFoundError], str, str | None]] = {
+    "document": (DocumentNotFoundError, "document not found", "doc_id"),
+    "job": (JobNotFoundError, "job not found", "job_id"),
+    "trace": (TraceNotFoundError, "trace not found", None),
+    "feedback": (FeedbackNotFoundError, "feedback not found", None),
+    "thread": (ThreadNotFoundError, "thread not found", None),
+}
+
+
+def unavailable(kind: str, key: str) -> NotFoundError:
+    """The 404 for a `kind` resource addressed by `key` that is missing or not readable."""
+    try:
+        error_class, message, detail_name = _UNAVAILABLE[kind]
+    except KeyError:
+        raise ValueError(f"unknown resource kind {kind!r}") from None
+    details = {detail_name: key} if detail_name is not None else None
+    return error_class(message, details=details)

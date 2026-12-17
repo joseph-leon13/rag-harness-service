@@ -15,6 +15,31 @@ from rag_harness_service.core.security.identity import (
 _INVALID = "invalid token"
 
 
+def principal_attributes_from_claims(claims: dict[str, Any]) -> dict[str, frozenset[str]]:
+    """The one place a token's department, region and tags claims become principal attributes.
+
+    A table-backed source can replace this function without touching the policy engine. Absent
+    claims mean "no attributes". TypeError on a malformed claim (Identity raises ValueError on a
+    malformed value); the provider maps both to 401.
+    """
+    return {
+        "departments": _attribute_claim(claims, "department", allow_scalar=True),
+        "regions": _attribute_claim(claims, "region", allow_scalar=True),
+        "tags": _attribute_claim(claims, "tags", allow_scalar=False),
+    }
+
+
+def _attribute_claim(claims: dict[str, Any], name: str, *, allow_scalar: bool) -> frozenset[str]:
+    if name not in claims:
+        return frozenset()
+    value = claims[name]
+    if allow_scalar and isinstance(value, str):
+        return frozenset({value})
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TypeError(f"{name} must be a list of str")
+    return frozenset(value)
+
+
 class HS256IdentityProvider(IdentityProvider):
     def __init__(
         self,
@@ -65,6 +90,7 @@ class HS256IdentityProvider(IdentityProvider):
             user_id=user_id,
             clearance=Classification(clearance),  # ValueError if unknown
             roles=frozenset(roles),
+            **principal_attributes_from_claims(claims),
         )
 
 

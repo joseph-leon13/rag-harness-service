@@ -4,7 +4,7 @@ import jwt
 import pytest
 
 from rag_harness_service.core.exceptions import AuthenticationError
-from rag_harness_service.core.security.identity import Classification
+from rag_harness_service.core.security.identity import Classification, check_attribute_values
 from rag_harness_service.core.security.providers import (
     HS256IdentityProvider,
     build_identity_provider,
@@ -118,3 +118,60 @@ async def test_empty_secret_dev_provider_always_401():
 async def test_built_provider_accepts_valid_token_with_settings_secret():
     p = build_identity_provider(make_settings())
     assert (await p.authenticate(mint_token())).tenant_id == "tenant-a"
+
+
+def _attribute_token(**claims) -> str:
+    base = {"sub": "u", "tenant_id": "t", "clearance": "public", "exp": int(time.time()) + 60}
+    return jwt.encode({**base, **claims}, TEST_JWT_SECRET, algorithm="HS256")
+
+
+async def test_attribute_claims_are_optional_and_default_to_none(provider):
+    identity = await provider.authenticate(_attribute_token())
+    assert (identity.departments, identity.regions, identity.tags) == (
+        frozenset(),
+        frozenset(),
+        frozenset(),
+    )
+
+
+async def test_attribute_claims_are_read_as_sets(provider):
+    identity = await provider.authenticate(
+        _attribute_token(department="finance", region=["eu", "us"], tags=["a", "a", "b.c"])
+    )
+    assert identity.departments == {"finance"}
+    assert identity.regions == {"eu", "us"}
+    assert identity.tags == {"a", "b.c"}
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"department": 7},
+        {"department": None},
+        {"department": [1]},
+        {"department": {"a": 1}},
+        {"region": 1.5},
+        {"tags": "not-a-list"},
+        {"tags": ["ok", 3]},
+        {"tags": None},
+        {"department": ""},
+        {"department": "Finance"},  # uppercase is not a valid value
+        {"tags": ["has space"]},
+        {"tags": ["a\x00b"]},
+        {"tags": ["x" * 65]},
+        {"tags": [f"t{i}" for i in range(33)]},
+    ],
+)
+async def test_malformed_attribute_claim_is_401(provider, claims):
+    with pytest.raises(AuthenticationError, match="invalid token"):
+        await provider.authenticate(_attribute_token(**claims))
+
+
+async def test_exactly_32_tags_are_accepted(provider):
+    identity = await provider.authenticate(_attribute_token(tags=[f"t{i}" for i in range(32)]))
+    assert len(identity.tags) == 32
+
+
+def test_a_bare_string_is_not_read_as_a_set_of_characters() -> None:
+    with pytest.raises(ValueError):
+        check_attribute_values("finance", what="department")

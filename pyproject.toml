@@ -109,6 +109,7 @@ type = "forbidden"
 # is missing from this list.
 source_modules = [
     "rag_harness_service.api",
+    "rag_harness_service.authz",
     "rag_harness_service.container",
     "rag_harness_service.core",
     "rag_harness_service.domain_profile",

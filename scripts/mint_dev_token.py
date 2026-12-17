@@ -27,6 +27,9 @@ def mint(
     clearance: Classification,
     roles: Sequence[str],
     ttl_seconds: int,
+    departments: Sequence[str] = (),
+    regions: Sequence[str] = (),
+    tags: Sequence[str] = (),
 ) -> str:
     if settings.environment is not Environment.DEVELOPMENT:
         raise SystemExit("refusing to mint tokens outside ENVIRONMENT=development")
@@ -41,11 +44,21 @@ def mint(
         "iat": now,
         "exp": now + ttl_seconds,
     }
+    if departments:
+        claims["department"] = list(departments)
+    if regions:
+        claims["region"] = list(regions)
+    if tags:
+        claims["tags"] = list(tags)
     if settings.jwt_audience:
         claims["aud"] = settings.jwt_audience
     if settings.jwt_issuer:
         claims["iss"] = settings.jwt_issuer
     return jwt.encode(claims, settings.jwt_secret.get_secret_value(), algorithm="HS256")
+
+
+def _split(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -59,9 +72,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=Classification.INTERNAL,
     )
     parser.add_argument("--roles", default="", help="comma-separated, for example: admin")
+    parser.add_argument("--departments", default="", help="comma-separated attribute claim")
+    parser.add_argument("--regions", default="", help="comma-separated attribute claim")
+    parser.add_argument("--tags", default="", help="comma-separated attribute claim")
     parser.add_argument("--ttl", type=int, default=3600, help="lifetime in seconds")
     args = parser.parse_args(argv)
-    roles = [role.strip() for role in args.roles.split(",") if role.strip()]
+    roles = _split(args.roles)
     token = mint(
         Settings(),
         tenant_id=args.tenant,
@@ -69,6 +85,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         clearance=args.clearance,
         roles=roles,
         ttl_seconds=args.ttl,
+        departments=_split(args.departments),
+        regions=_split(args.regions),
+        tags=_split(args.tags),
     )
     sys.stdout.write(token + "\n")
     return 0

@@ -13,6 +13,7 @@ import yaml
 from pydantic import ValidationError
 
 from rag_harness_service.core.exceptions import ConfigurationError
+from rag_harness_service.core.yaml_unique import load_unique_yaml
 from rag_harness_service.domain_profile.schema import DomainProfile, LoadedProfile
 from rag_harness_service.retrieval.config import digest
 from rag_harness_service.retrieval.lexical.analyzer import ProfileAnalyzer, compute_analyzer_version
@@ -22,28 +23,6 @@ CHUNKER_IMPL: Final = "chunker/1"
 # The exact pin from pyproject (a test checks it against the installed version).
 SPLITTER_PIN: Final = "langchain-text-splitters==1.2.0"
 _PROFILES_PACKAGE: Final = "rag_harness_service.domain_profile"
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """SafeLoader that refuses a mapping key written twice (PyYAML keeps the last silently)."""
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        seen: set[Any] = set()
-        for key_node, _ in node.value:
-            key = self.construct_object(key_node, deep=True)
-            try:
-                duplicate = key in seen
-            except TypeError as exc:
-                raise ConfigurationError(
-                    f"Domain profile has an unhashable mapping key {key!r} (line "
-                    f"{key_node.start_mark.line + 1}); keys must be scalars"
-                ) from exc
-            if duplicate:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"duplicate key {key!r}", key_node.start_mark
-                )
-            seen.add(key)
-        return super().construct_mapping(node, deep=deep)
 
 
 def _builtin_resource(name: str) -> Any | None:
@@ -75,7 +54,7 @@ def _parse(source: str, raw: bytes) -> DomainProfile:
     if len(raw) > MAX_PROFILE_BYTES:
         raise ConfigurationError(f"Domain profile {source!r} exceeds {MAX_PROFILE_BYTES} bytes")
     try:
-        document = yaml.load(raw.decode("utf-8"), Loader=_UniqueKeyLoader)  # noqa: S506
+        document = load_unique_yaml(raw.decode("utf-8"), subject="Domain profile")
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
         raise ConfigurationError(f"Domain profile {source!r} is not valid YAML: {exc}") from exc
     if not isinstance(document, dict):

@@ -1,0 +1,50 @@
+# The built-in authorization policy.
+#
+# Roles gate ACTIONS; they never change which documents a caller may read. Visibility comes from the
+# rules below and depends only on the caller's clearance and attributes (department, region, tags).
+# All rules are ANDed. A token with no recognised role gets `default_roles` (so a token that carries
+# no roles keeps today's behaviour).
+version: 1
+
+default_roles: [editor]
+
+roles:
+  reader:
+    actions:
+      - rag.query
+      - rag.resume
+      - rag.rewind
+      - rag.checkpoints
+      - document.read
+      - feedback.submit
+      - flags.read
+  editor:
+    extends: [reader]
+    actions:
+      - ingest.submit
+      - ingest.status
+      - document.update
+      - document.delete
+  auditor:
+    extends: [reader]
+    actions:
+      - feedback.review.list
+  admin:
+    extends: [editor]
+    actions:
+      - feedback.review.list
+      - feedback.review.decide
+      - eval.run
+      - document.override_owner
+      - document.widen
+  platform_admin:
+    platform: true
+    actions:
+      - flags.read
+      - flags.write
+
+rules:
+  - {id: clearance, kind: classification_ceiling}
+  - {id: department, kind: attribute_scope, document: department, principal: departments}
+  - {id: region, kind: attribute_scope, document: region, principal: regions}
+  - {id: gates, kind: tag_gate, gates: [legal-hold, hr-only], principal: tags}
