@@ -1,0 +1,220 @@
+{
+  "token_kinds": [
+    "no_token",
+    "no_roles",
+    "admin",
+    "editor",
+    "other_tenant"
+  ],
+  "operations": [
+    {
+      "method": "POST",
+      "path": "/api/v1/evals/run",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 403,
+        "admin": 200,
+        "editor": 403,
+        "other_tenant": 403
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feedback",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/feedback/candidates",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 403,
+        "admin": 200,
+        "editor": 403,
+        "other_tenant": 403
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/feedback/candidates/{feedback_id}/review",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 403,
+        "admin": 404,
+        "editor": 403,
+        "other_tenant": 403
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/flags",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 200,
+        "admin": 200,
+        "editor": 200,
+        "other_tenant": 200
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/flags/{name}",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 403,
+        "admin": 200,
+        "editor": 403,
+        "other_tenant": 403
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/flags/{name}#unknown",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 403,
+        "admin": 404,
+        "editor": 403,
+        "other_tenant": 403
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health",
+      "statuses": {
+        "no_token": 200,
+        "no_roles": 200,
+        "admin": 200,
+        "editor": 200,
+        "other_tenant": 200
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/rag/documents/{doc_id}",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/rag/documents/{doc_id}",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/rag/documents/{doc_id}",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rag/ingest",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 202,
+        "admin": 202,
+        "editor": 202,
+        "other_tenant": 202
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/rag/ingest/{job_id}",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rag/query",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 200,
+        "admin": 200,
+        "editor": 200,
+        "other_tenant": 200
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rag/query/stream",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 200,
+        "admin": 200,
+        "editor": 200,
+        "other_tenant": 200
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/rag/threads/{thread_id}/checkpoints",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rag/threads/{thread_id}/resume",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rag/threads/{thread_id}/rewind",
+      "statuses": {
+        "no_token": 401,
+        "no_roles": 404,
+        "admin": 404,
+        "editor": 404,
+        "other_tenant": 404
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ready",
+      "statuses": {
+        "no_token": 200,
+        "no_roles": 200,
+        "admin": 200,
+        "editor": 200,
+        "other_tenant": 200
+      }
+    }
+  ]
+}
