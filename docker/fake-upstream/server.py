@@ -284,6 +284,11 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+class FakeUpstreamServer(ThreadingHTTPServer):
+    # The default backlog of 5 resets connections when a client opens a burst of them.
+    request_queue_size = 128
+
+
 def _validate_host(host: str, allow_non_loopback: bool) -> None:
     if not allow_non_loopback and host not in _LOOPBACK_HOSTS:
         raise ValueError("refusing to bind a non-loopback host without --allow-non-loopback")
@@ -298,7 +303,7 @@ def build_server(
 ) -> ThreadingHTTPServer:
     """Instantiate (but do not serve) the fake upstream; port 0 requests an ephemeral port."""
     _validate_host(host, allow_non_loopback=False)
-    server = ThreadingHTTPServer((host, port), FakeUpstreamHandler)
+    server = FakeUpstreamServer((host, port), FakeUpstreamHandler)
     server.embed_dim = embed_dim  # type: ignore[attr-defined]
     server.chat_model = chat_model  # type: ignore[attr-defined]
     server.embed_model = embed_model  # type: ignore[attr-defined]
@@ -316,7 +321,7 @@ def main() -> None:
     args = parser.parse_args()
 
     _validate_host(args.host, args.allow_non_loopback)
-    server = ThreadingHTTPServer((args.host, args.port), FakeUpstreamHandler)
+    server = FakeUpstreamServer((args.host, args.port), FakeUpstreamHandler)
     server.embed_dim = args.embed_dim  # type: ignore[attr-defined]
     server.chat_model = args.chat_model  # type: ignore[attr-defined]
     server.embed_model = args.embed_model  # type: ignore[attr-defined]

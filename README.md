@@ -764,7 +764,9 @@ Exit codes: `0` ok; `1` a gate failed or a `doctor` check failed (Gateway, datab
 
 `benchmarks/baselines/ci-tiny/` was produced on the committed `tiny` fixture with a deterministic
 hashing embedder; a test reruns it and fails the build if the metrics move or a hidden document
-leaks. Numbers from a local-model run are development plumbing figures, not benchmark results. The
+leaks. `benchmarks/baselines/ci-hybrid/` does the same for the default hybrid search on 54
+multi-tenant questions, embedded by the fake model server; its scores say nothing about a real
+model. Numbers from a local-model run are development plumbing figures, not benchmark results. The
 miss tags that need the staged retrieval pipeline (`never_fetched`, `fused_out`, `filtered`) come
 with it.
 

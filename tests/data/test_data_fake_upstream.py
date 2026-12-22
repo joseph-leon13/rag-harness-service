@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -344,3 +345,18 @@ def test_non_loopback_host_refused_without_flag():
         server_mod._validate_host("0.0.0.0", allow_non_loopback=False)
     # and accepted with the flag
     server_mod._validate_host("0.0.0.0", allow_non_loopback=True)
+
+
+def test_a_burst_of_connections_is_queued_not_reset():
+    """The server is bound but not yet accepting, so every connection waits in the backlog."""
+    server = server_mod.build_server(port=0, embed_dim=EMBED_DIM)
+    connections = []
+    try:
+        for _ in range(64):
+            connections.append(socket.create_connection(server.server_address, timeout=2))
+    finally:
+        for connection in connections:
+            connection.close()
+        server.server_close()
+
+    assert len(connections) == 64

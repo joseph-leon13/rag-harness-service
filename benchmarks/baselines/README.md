@@ -7,6 +7,7 @@ the commit), `items.jsonl.gz` (one line per query) and `summary.json`.
 | Baseline | What it is |
 | --- | --- |
 | `ci-tiny` | The committed `tiny` fixture with a deterministic hashing embedder. A test re-runs it on every build and fails if a metric moves or a hidden document leaks. |
+| `ci-hybrid` | The default hybrid search on the synthetic multi-tenant set (seed 1, test split), embedded by the fake model server. The same check on every build. The vectors are not a model's, so its scores are not a quality result. |
 | `dense-scifact` | The dense-only "before" baseline on BEIR SciFact (test split). |
 | `dense-synthetic-tech` | The dense-only "before" baseline on the synthetic multi-tenant set (seed 1, test split). |
 | `lexical-scifact` | Keyword-only (BM25) on SciFact (test split): the BM25 sanity check. |
