@@ -138,16 +138,26 @@ retrieval. **These are development figures**: the embeddings came from a local m
 | --- | --- | --- | --- | --- | --- |
 | SciFact, nDCG@10 | 300 | 0.644 | 0.665 | **0.715** | +0.071 [+0.042, +0.101] |
 | SciFact, Recall@10 | 300 | 0.771 | 0.788 | **0.837** | +0.066 [+0.035, +0.102] |
+| NFCorpus, nDCG@10 | 323 | 0.300 | 0.316 | **0.346** | +0.046 [+0.033, +0.059] |
+| NFCorpus, Recall@10 | 323 | 0.148 | 0.151 | **0.169** | +0.021 [+0.008, +0.033] |
+| FiQA, nDCG@10 | 648 | **0.402** | 0.234 | 0.377 | -0.025 [-0.038, -0.012] |
+| FiQA, Recall@10 | 648 | 0.462 | 0.293 | **0.468** | +0.006 [-0.011, +0.022] |
 | Synthetic multi-tenant, nDCG@10 | 24 of 54 | 0.920 | 0.985 | **0.985** | +0.065 [+0.008, +0.129] |
 
-Hidden-document leaks and permission violations were zero in every run.
+SciFact is scientific claims, NFCorpus medical, FiQA finance. The synthetic row scores the 24
+questions that have an answer the asker may see; the other 30 must be refused. Hidden-document
+leaks and permission violations were zero in every run.
 
 - **The decision rule came first.** The conditions for adopting hybrid search were committed before
-  any hybrid run, and tuning used the training split only.
-- **Some questions got worse.** On SciFact, hybrid lowered nDCG@10 on 37 of 300 questions and raised
-  it on 75.
-- **One public dataset is not a general claim.** SciFact rewards exact scientific terms, where
-  keyword search is strong. The synthetic set is small and near its ceiling.
+  any hybrid run, and tuning used SciFact's training split only.
+- **Hybrid does not win everywhere.** NFCorpus and FiQA were run later, with the same settings and
+  the pass criteria committed first. Hybrid helped on NFCorpus and **failed the rule on FiQA**,
+  where keyword search alone is weak and pulls right answers down the list. It stays the default
+  because it won on two of three, but measure your own documents:
+  `RETRIEVAL_LEXICAL_ENABLED=false` turns it off.
+- **Some questions got worse even where it won.** On SciFact, hybrid lowered nDCG@10 on 37 of 300
+  questions and raised it on 75.
+- **The synthetic set is small** and near its ceiling.
 - **Permission filtering cost nothing measurable** in quality or speed
   ([details and limits](benchmarks/baselines/README.md#before-and-after-permission-filtering-2026-12-21)).
 
@@ -190,7 +200,9 @@ The ones that matter most; the [full list](docs/KNOWN-GAPS.md) is longer.
 - **A search that overlaps a document replacement** can combine text from the old and new versions.
 - **One app replica.** Conversation locks are per process.
 - **Exact vector search.** There is no approximate index, so very large tenants will be slow.
-- **No cloud model has been run**, and FiQA and NFCorpus have not been measured.
+- **Hybrid search lowers ranking quality on some content** (FiQA, above), and nothing detects that
+  for you.
+- **No cloud model has been run.**
 - **Development-grade sign-in.** Tokens are HS256; there is no OIDC provider and no rate limiting.
 
 ## Reference

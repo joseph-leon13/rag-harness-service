@@ -1,0 +1,91 @@
+{
+  "config": {
+    "chunking": {
+      "overlap": 150,
+      "size": 1000
+    },
+    "depth": {
+      "chunks": 200,
+      "docs": 100
+    },
+    "embedding": {
+      "alias": "embed",
+      "dimensions": null,
+      "document_prefix_sha": "e3b0c44298fc",
+      "identity": "embed",
+      "query_prefix_sha": "e3b0c44298fc"
+    },
+    "k_values": [
+      1,
+      3,
+      5,
+      10,
+      100
+    ],
+    "profile": {
+      "analyzer_version": "a1-b98de3d12487e151",
+      "checksum": "c894e247d85fae8e093daeec0f67969c812c24ea8e24eafbaf4005636cf6dfd8",
+      "chunker_version": "c1-e6b04c89da633614",
+      "name": "default",
+      "source": "builtin:default",
+      "version": 1
+    },
+    "retrieval": {
+      "bm25_b": 0.4,
+      "bm25_k1": 0.9,
+      "candidate_k": 50,
+      "collapse_parents": true,
+      "dense": true,
+      "identifier": false,
+      "legs": [
+        "dense",
+        "lexical"
+      ],
+      "lexical": true,
+      "max_chunks_per_doc": null,
+      "mmr_lambda": null,
+      "mode": "dense+lexical",
+      "near_duplicate_cosine": null,
+      "rerank": "none",
+      "rrf_k": 10,
+      "top_k": 10,
+      "version": 1
+    }
+  },
+  "config_hash": "9e0e612f9a956bf155af037a608dfc2c62f85fa0618c867e200782dbe03f7d63",
+  "created_at": "2026-12-22T04:08:35.255626Z",
+  "dataset": {
+    "license": "not reported by the BEIR authors",
+    "n_docs": 3633,
+    "n_queries": 323,
+    "name": "nfcorpus",
+    "sha256": "f2ba9ab93e19cf3caa31709bbb117b741926292cd3523e7a3a991c28bed7bd07",
+    "split": "test",
+    "version": "beir-v1"
+  },
+  "depth_chunks": 200,
+  "depth_docs": 100,
+  "environment": {
+    "backend": "memory",
+    "database": null,
+    "embedding_endpoint": "http://127.0.0.1:54000",
+    "git_dirty": null,
+    "git_sha": "78e4019e3e07f15f5636c6b841edb996a85ae7e5",
+    "package_version": "0.1.0",
+    "platform": "linux",
+    "python": "3.12.2"
+  },
+  "index_fingerprint": "391bf60cfbb258ddaba8820956d9d1cc7f661674e2e42dc9d71862d72eff0e2e",
+  "kind": "retrieval",
+  "repeats": 1,
+  "run_id": "20261222T040835Z-9d6467a6",
+  "schema_version": 1,
+  "seed": 20260101,
+  "served_models": [
+    {
+      "alias": "embed",
+      "model_id": "embed-local-1",
+      "model_name": "openai/bge-m3"
+    }
+  ]
+}

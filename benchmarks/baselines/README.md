@@ -14,6 +14,8 @@ the commit), `items.jsonl.gz` (one line per query) and `summary.json`.
 | `lexical-synthetic-tech` | Keyword-only on the synthetic multi-tenant set (seed 1, test split). |
 | `hybrid-scifact` | Hybrid (dense + BM25, RRF) on SciFact (test split): the "after" of the registered decision. |
 | `hybrid-synthetic-tech` | Hybrid on the synthetic multi-tenant set (seed 1, test split); not in the registered decision. |
+| `dense-`, `lexical-`, `hybrid-nfcorpus` | The same three configs on BEIR NFCorpus (test split), run to check the decision on another domain. |
+| `dense-`, `lexical-`, `hybrid-fiqa` | The same on BEIR FiQA (test split). Hybrid is **worse** than dense here. |
 
 ## Dense-only baseline, 2026-12-16
 
@@ -75,13 +77,34 @@ uv run rag-eval run --dataset scifact --split test --config benchmarks/configs/h
 uv run rag-eval compare benchmarks/baselines/dense-scifact RUN --rules benchmarks/decision_rules.yaml
 ```
 
+## NFCorpus and FiQA, 2026-12-21
+
+The same three frozen configs, model and backend on two more domains. Commit `78e4019`, which
+registered the BM25 bands and the reading of a bad result before either dataset was downloaded.
+
+| Dataset | Config | Queries | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | Hidden leaks | Permission violations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| NFCorpus | dense only | 323 | 0.300 | 0.148 | 0.274 | 0.503 | 0 | 0 |
+| NFCorpus | keyword only | 323 | 0.316 | 0.151 | 0.249 | 0.522 | 0 | 0 |
+| NFCorpus | hybrid | 323 | 0.346 | 0.169 | 0.291 | 0.563 | 0 | 0 |
+| FiQA | dense only | 648 | 0.402 | 0.462 | 0.704 | 0.491 | 0 | 0 |
+| FiQA | keyword only | 648 | 0.234 | 0.293 | 0.528 | 0.294 | 0 | 0 |
+| FiQA | hybrid | 648 | 0.377 | 0.468 | 0.693 | 0.444 | 0 | 0 |
+
+- `rag-eval sanity` passes both keyword-only runs (published BM25: 0.325 and 0.236).
+- NFCorpus, hybrid minus dense: nDCG@10 +0.046, 95% CI [+0.033, +0.059].
+- FiQA, hybrid minus dense: nDCG@10 -0.025, 95% CI [-0.038, -0.012]. `compare` returns **REJECT**.
+
+What this means for the default:
+[Evaluation](../../docs/EVALUATION.md#does-it-hold-in-other-domains).
+
 ## Before and after permission filtering, 2026-12-21
 
 The authorization work ([ADR 0004](../../docs/adr/0004-one-compiled-visibility-predicate.md))
 replaced every hand-written clearance check with one compiled filter. This checks that existing
 search did not change. "Before" is commit `ebd0115`; "after" is `dc98e7b`.
 
-**Quality.** All six baselines above (SciFact and synthetic; dense, keyword and hybrid) were re-run
+**Quality.** The six SciFact and synthetic baselines (SciFact and synthetic; dense, keyword and hybrid) were re-run
 on the new code with the memory backend. All 1,062 per-query results (rankings and metrics) equal
 the frozen ones exactly, with zero hidden leaks and zero permission violations. The runs reused the
 cached `openai/bge-m3` vectors of the original runs, so no model was called.

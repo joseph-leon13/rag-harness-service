@@ -67,6 +67,10 @@ def test_every_setting_and_flag_is_documented() -> None:
     [
         ("SciFact, nDCG@10", "scifact", "ndcg@10"),
         ("SciFact, Recall@10", "scifact", "recall@10"),
+        ("NFCorpus, nDCG@10", "nfcorpus", "ndcg@10"),
+        ("NFCorpus, Recall@10", "nfcorpus", "recall@10"),
+        ("FiQA, nDCG@10", "fiqa", "ndcg@10"),
+        ("FiQA, Recall@10", "fiqa", "recall@10"),
         ("Synthetic multi-tenant, nDCG@10", "synthetic-tech", "ndcg@10"),
     ],
 )

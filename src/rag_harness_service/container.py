@@ -294,7 +294,7 @@ def create_app(
     docs_enabled = resolved.environment is Environment.DEVELOPMENT
     app = FastAPI(
         title="rag-harness-service",
-        version="0.1.0",
+        version="1.0.0",
         lifespan=lifespan,
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,

@@ -1,6 +1,6 @@
 [project]
 name = "rag-harness-service"
-version = "0.1.0"
+version = "1.0.0"
 description = "Multi-tenant RAG service: FastAPI + LangGraph, every model call through a LiteLLM Gateway by alias."
 readme = "README.md"
 license = "MIT"

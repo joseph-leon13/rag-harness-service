@@ -1,0 +1,66 @@
+{
+  "config": {
+    "chunking": {
+      "overlap": 150,
+      "size": 1000
+    },
+    "depth": {
+      "chunks": 200,
+      "docs": 100
+    },
+    "embedding": {
+      "alias": "embed",
+      "dimensions": null,
+      "document_prefix_sha": "e3b0c44298fc",
+      "identity": "embed",
+      "query_prefix_sha": "e3b0c44298fc"
+    },
+    "k_values": [
+      1,
+      3,
+      5,
+      10,
+      100
+    ],
+    "retrieval": {
+      "mode": "dense",
+      "top_k": 10
+    }
+  },
+  "config_hash": "7c83f74c76b9c65a561a751e5e09a37a235fc7bb635d08f9339ac6a73d30c9d5",
+  "created_at": "2026-12-22T05:07:17.659629Z",
+  "dataset": {
+    "license": "not reported by the BEIR authors",
+    "n_docs": 57638,
+    "n_queries": 648,
+    "name": "fiqa",
+    "sha256": "218dfd782931d0674d413314fa33aa7f1e974324a63a0367e265fa010ca8b6fc",
+    "split": "test",
+    "version": "beir-v1"
+  },
+  "depth_chunks": 200,
+  "depth_docs": 100,
+  "environment": {
+    "backend": "memory",
+    "database": null,
+    "embedding_endpoint": "http://127.0.0.1:54000",
+    "git_dirty": null,
+    "git_sha": "78e4019e3e07f15f5636c6b841edb996a85ae7e5",
+    "package_version": "0.1.0",
+    "platform": "linux",
+    "python": "3.12.2"
+  },
+  "index_fingerprint": "36d5e494ce3eaed1129ef7e1561dbf5a74ae58275a138b5bf59f34a85376d865",
+  "kind": "retrieval",
+  "repeats": 1,
+  "run_id": "20261222T050717Z-c3c97a1f",
+  "schema_version": 1,
+  "seed": 20260101,
+  "served_models": [
+    {
+      "alias": "embed",
+      "model_id": "embed-local-1",
+      "model_name": "openai/bge-m3"
+    }
+  ]
+}

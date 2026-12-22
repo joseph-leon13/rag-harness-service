@@ -33,8 +33,10 @@ Everything known to be missing, limited or surprising.
 - A replacement that commits while a search is running can mix two versions of the document in one
   result, and the classification recorded for that answer can then be too low. No text the caller
   may not read was found to leak. Three tests marked as expected failures pin it (ADR 0005).
-- Published figures come from one public dataset (SciFact) and a local embedding model. FiQA and
-  NFCorpus are not measured, and no cloud model has been run.
+- Hybrid search is the default although it lowered ranking quality on one of three public datasets
+  (FiQA, nDCG@10 -0.025). Nothing detects such a collection, and the choice is per deployment, not
+  per collection ([Evaluation](EVALUATION.md#does-it-hold-in-other-domains)).
+- All figures come from a local embedding model; no cloud model has been run.
 - Documents ingested before profile-aware ingestion have no keyword postings and no analyzer
   stamp. Dense retrieval still finds them; keyword search does not until they are re-ingested. The
   `retrieval_stale_analyzer` mode and warning fire only when the lexical leg returns nothing for

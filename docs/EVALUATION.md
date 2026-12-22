@@ -35,8 +35,7 @@ What did not help, or is not settled:
   because each leg already fetches 200 candidates.
 - **The synthetic set is near its ceiling.** Keyword-only already matches hybrid there, and 24
   answerable questions give a wide interval; it is not part of the registered decision.
-- **One dataset is not a general claim.** SciFact rewards exact scientific terms, where keyword
-  search is strong. Other domains (FiQA, NFCorpus) are not measured yet.
+- **The SciFact decision does not hold everywhere.** See the next section.
 
 - **These runs used the in-memory backend.** The Postgres keyword search is a separate
   implementation; its contract tests check its scores against the same reference within 1e-9
@@ -44,6 +43,31 @@ What did not help, or is not settled:
   small fixtures. These figures were not produced on Postgres. The dense baseline predates the
   chunking change; default chunking is byte-identical (a golden test pins it), so the comparison is
   like for like.
+
+### Does it hold in other domains?
+
+NFCorpus (medical) and FiQA (finance) were run after the decision, to check it. The BM25 bands,
+the frozen settings and what a bad result would mean were committed in `decision_rules.yaml`
+before either dataset was downloaded. Test split only, no tuning.
+
+- **NFCorpus: yes.** nDCG@10 rose by 0.046, with an interval above zero (136 questions better, 61
+  worse). `compare` prints INCONCLUSIVE because only SciFact is a registered decision dataset.
+- **FiQA: no.** nDCG@10 fell by 0.025, more than the 0.02 the rules allow, and the interval is
+  wholly below zero (129 better, 221 worse). `compare` prints **REJECT**. The right document was
+  first for 40.6% of questions with dense search and 33.6% with hybrid. Recall@10 did not change
+  measurably: the answers are still found, but ranked lower.
+- **The keyword leg is not broken.** Keyword-only scored 0.316 on NFCorpus and 0.234 on FiQA,
+  against published BEIR BM25 figures of 0.325 and 0.236; both are inside their bands.
+- **Likely reason (not tested):** FiQA questions are everyday language and share few exact terms
+  with their answers. Keyword search is far weaker than dense there, and rank fusion gives both
+  lists equal weight.
+- **What was not done.** No setting was changed after seeing these results; that would be tuning on
+  the test split. Weighting the lists per collection, or choosing the mode on FiQA's dev split, are
+  the next experiments.
+
+Hybrid stays the default: it won on two of three datasets, and the mean change in nDCG@10 across
+the three is +0.031. That is a judgement, not a pass: conversational content like FiQA is better
+served by dense-only.
 
 Hybrid is **on by default** with the measured fusion (rrf_k 10, 200 candidates per leg).
 `RETRIEVAL_LEXICAL_ENABLED=false` restores dense-only retrieval exactly. The frozen runs are in
