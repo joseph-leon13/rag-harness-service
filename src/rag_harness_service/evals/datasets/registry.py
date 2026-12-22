@@ -1,7 +1,7 @@
 """The dataset registry: what can be evaluated, where it comes from, how it loads.
 
-Only SciFact is fetched in practice; `nfcorpus`, `fiqa` and `synthetic-tech` are listed so the
-runner and the configs can name them. Licenses are recorded as the BEIR authors state them and no
+SciFact, NFCorpus and FiQA are downloaded on request (`rag-eval datasets fetch`);
+`synthetic-tech` is generated. Licenses are recorded as the BEIR authors state them and no
 dataset content is ever committed (except the hand-written `tiny` fixture)."""
 
 from collections.abc import Mapping

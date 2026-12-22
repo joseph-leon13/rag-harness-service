@@ -9,8 +9,16 @@ adopt_macro_mean_delta_min: 0.01
 adopt_pooled_ci_lower_gt: 0.0
 max_single_dataset_drop: 0.02
 hard_zero: [hidden_leaks, permission_violations]
+# NFCorpus and FiQA (added 2026-12-21, before any run on either) check the SciFact decision on two
+# other domains. They do not reopen it, so they are not in `datasets` above and `compare` cannot
+# return ADOPT for them. Same frozen configs, test split only, no tuning, and the results are
+# published whichever way they fall. A REJECT (a drop above max_single_dataset_drop, or a CI
+# wholly below zero) means the hybrid default does not generalise, and the README has to say so.
+# Bands: the published BEIR BM25 figure (0.325, 0.236) plus or minus 0.05, as for SciFact.
 bm25_sanity_band:
   scifact: [0.615, 0.715]
+  nfcorpus: [0.275, 0.375]
+  fiqa: [0.186, 0.286]
 n_resamples: 2000
 confidence: 0.95
 seed: 1
