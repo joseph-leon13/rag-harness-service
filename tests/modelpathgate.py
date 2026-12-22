@@ -65,6 +65,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = PROJECT_ROOT / "src" / "rag_harness_service"
 PACKAGE = "rag_harness_service"
 
+
+def in_package(module: str) -> bool:
+    """The package or a module inside it; a name that merely starts alike is third-party."""
+    return module == PACKAGE or module.startswith(PACKAGE + ".")
+
+
 # Files that may touch a model SDK, a socket or a provider variable. Explicit files, no globs.
 CLIENT = "gateway/client.py"
 PREFLIGHT = "gateway/preflight.py"
@@ -483,7 +489,7 @@ def _imports_of(root: Path, relpath: str, tree: ast.Module) -> Iterator[ImportRe
             base = _absolute_base(relpath, node.level, node.module)
             for alias in node.names:
                 joined = f"{base}.{alias.name}"
-                internal = base.startswith(PACKAGE)
+                internal = in_package(base)
                 is_module = joined not in MEMBER_NOT_MODULE and (
                     _is_internal_module(root, joined) if internal else _is_external_module(joined)
                 )
@@ -626,9 +632,9 @@ class _Module:
         # `from a import b` is checked as `a.b`: a deny row, a model-client name or a module
         # re-exported through the seam (`from ...gateway.client import httpx`) all show in it
         self._check_name(node, f"{ref.base}.{ref.name}" if ref.name else ref.base, "imports")
-        if ref.name and ref.module == ref.base and ref.base.startswith(PACKAGE):
+        if ref.name and ref.module == ref.base and in_package(ref.base):
             self._reexport(node, ref.base, ref.name, "imports")
-        if not ref.module.startswith(PACKAGE):
+        if not in_package(ref.module):
             self._allowlist(node, ref)
         self._client_seam(node, ref)
 
@@ -869,7 +875,7 @@ def allowlist_problems(
 ) -> list[str]:
     """Imports missing from `table`, imports in a file the row does not allow, and STALE rows."""
     table = IMPORT_ALLOWLIST if table is None else table
-    external = [r for r in refs if not r.module.startswith(PACKAGE)]
+    external = [r for r in refs if not in_package(r.module)]
     problems: list[str] = []
     for ref in external:
         if ref.module not in table:

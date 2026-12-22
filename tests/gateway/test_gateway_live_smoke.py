@@ -11,11 +11,11 @@ Observed against LiteLLM v1.112.3 and recorded here as documented limits, not as
 - `/v1/embeddings` called with a CHAT alias is NOT rejected by the Gateway: it reaches the upstream
   (a connection error when none is running). Only the reverse direction (`/v1/chat/completions` with
   an embedding alias) is a 400. The service's own alias policy is the real guard for the first.
-- A body `api_key` is ACCEPTED by this Gateway version (the plan expected rejection); `api_base`,
+- A body `api_key` is ACCEPTED by this Gateway version (rejection was expected); `api_base`,
   `base_url`, `user_config` and `model_list` are rejected with 401. The seam never sends any of them
   (G7), so the residual is a would-be-attacker-in-the-app scenario, not a path the service has.
-- `/v1beta/agents` is in the plan's denied list but was not part of the live confirmation.
-M7 (no database) needs a second Gateway and is covered against a mock by the bootstrap tests.
+- `/v1beta/agents` is on the denied list but was not part of the live confirmation.
+Running without a database needs a second Gateway; the bootstrap tests cover it against a mock.
 """
 
 import re

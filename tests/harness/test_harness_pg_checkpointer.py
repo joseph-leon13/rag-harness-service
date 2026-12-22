@@ -1,6 +1,6 @@
 """Slice C: the Postgres checkpointer through the real service stack (live test database).
 
-Everything except the models and the checkpointer is the Phase 1 harness; the saver is the real
+Everything except the models and the checkpointer is the in-memory harness; the saver is the real
 AsyncPostgresSaver on its own pool, with the explicit strict serializer."""
 
 import asyncio

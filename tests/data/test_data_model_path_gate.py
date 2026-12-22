@@ -1167,3 +1167,16 @@ def test_g4_normalizes_locked_package_names(name: str) -> None:
 
 def test_g4_fails_on_an_unparseable_lock() -> None:
     assert g4_dependency_violations(PYPROJECT_OK, "[[package\n")
+
+
+@pytest.mark.parametrize(
+    ("module", "internal"),
+    [
+        ("rag_harness_service", True),
+        ("rag_harness_service.core.settings", True),
+        ("rag_harness_service_extras", False),
+        ("rag_harness_serviceful.client", False),
+    ],
+)
+def test_a_lookalike_package_name_is_third_party(module: str, internal: bool) -> None:
+    assert gate.in_package(module) is internal

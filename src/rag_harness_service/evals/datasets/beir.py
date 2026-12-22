@@ -1,4 +1,4 @@
-"""BEIR-format loader (slice E2) and the file readers the synthetic loader shares.
+"""BEIR-format loader and the file readers the synthetic loader shares.
 
 Semantics follow BEIR's `GenericDataLoader` exactly:
 - `corpus.jsonl` lines are `{_id, title, text}`; `queries.jsonl` lines are `{_id, text}`.

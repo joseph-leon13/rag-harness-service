@@ -1,5 +1,5 @@
 """Loader for the synthetic / fixture on-disk format written by `evals/synthetic/generator.py`
-(slice E2 reads what E3 writes; the generator docstring is the source of truth).
+(this reads what the generator writes; the generator docstring is the source of truth).
 
 The directory (`root`) holds, UTF-8, one JSON object per line:
 - `documents.jsonl`  doc_id, tenant_key, title, text, classification (the level at ingest, before

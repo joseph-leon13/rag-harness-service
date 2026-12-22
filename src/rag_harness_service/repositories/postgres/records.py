@@ -1,4 +1,4 @@
-"""Postgres traces, feedback, eval dataset and episodic memory (slice R).
+"""Postgres traces, feedback, eval dataset and episodic memory.
 
 Every method runs inside `PostgresDatabase.tenant_tx`: row-level security then confines it to one
 tenant even if a query forgot its tenant predicate. The in-memory repositories are the reference

@@ -1,4 +1,4 @@
-"""DomainProfile schema (Phase 0a): strict, frozen, bounded. Loader guards belong to slice P."""
+"""DomainProfile schema: strict, frozen, bounded. The loader has its own guards."""
 
 import inspect
 
@@ -90,7 +90,7 @@ def test_out_of_contract_profiles_are_refused(overrides):
 
 
 def test_a_char_map_that_deletes_a_character_is_schema_valid_the_loader_judges_merges():
-    # `L` -> `` is exactly the shape the loader's analyzer-merge guard (slice P) must catch
+    # `L` -> `` is exactly the shape the loader's analyzer-merge guard must catch
     assert profile(analyzer={"char_map": {"L": ""}}).analyzer.char_map == {"L": ""}
 
 

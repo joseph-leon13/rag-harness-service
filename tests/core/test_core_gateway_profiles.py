@@ -1,4 +1,4 @@
-"""M2 (KHI-1534): moving from the local models to the cloud models is a configuration change.
+"""Moving from the local models to the cloud models is a configuration change.
 
 A PROFILE is one Gateway config file: the local default (docker/litellm/config.yaml) and the
 cloud-shaped example (docker/litellm/config.bedrock.example.yaml). The service knows aliases only.

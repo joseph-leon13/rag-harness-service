@@ -1,4 +1,4 @@
-"""Phase 2 wiring: ingestion call sites, container fields, router and error contracts."""
+"""Wiring: ingestion call sites, container fields, router and error contracts."""
 
 from datetime import UTC, datetime
 
@@ -58,7 +58,7 @@ async def test_ingestion_records_owner_source_and_embedding_model_on_the_documen
 
 
 async def test_a_replacement_by_a_non_owner_reader_is_refused_and_the_owner_is_kept():
-    # Owner-question default 1: only the owner or an admin may replace (the admin case is covered
+    # Only the owner or an admin may replace (the admin case is covered
     # by test_admin_may_replace_another_users_document_and_ownership_is_kept).
     service, _, vectors = build()
     job = await submit(service)

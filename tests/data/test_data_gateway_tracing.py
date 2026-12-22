@@ -1,4 +1,4 @@
-"""M1: ambient LangSmith / LangChain tracing must never ship prompts to a third party.
+"""Ambient LangSmith / LangChain tracing must never ship prompts to a third party.
 
 With LANGSMITH_TRACING / LANGCHAIN_TRACING_V2 plus an endpoint and a key set, LangChain posts each
 model call's prompt text (and the key) to that endpoint. The chokepoint is

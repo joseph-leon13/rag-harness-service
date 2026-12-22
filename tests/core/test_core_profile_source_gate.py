@@ -1,9 +1,9 @@
-"""M2 (KHI-1534): nothing under src/ may name what belongs in a Gateway profile.
+"""Nothing under src/ may name what belongs in a Gateway profile.
 
 A model id, a served-model name, a provider host or a model family named in the service source is
 a place a profile swap would need a code change. The markers come FROM the profile files
 themselves (every `litellm_params.model`, minus its `openai/` or `bedrock/` routing prefix), so a
-new profile adds its own markers with no edit here, plus the provider hosts of the GW5 gate
+new profile adds its own markers with no edit here, plus the provider hosts of the model-path gate
 (tests/modelpathgate.PROVIDER_HOSTS) and a list of model-family names. Every text file under src/
 is scanned, comments and docstrings included (the prompts are Markdown).
 """

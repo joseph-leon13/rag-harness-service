@@ -199,7 +199,7 @@ async def test_search_compares_only_the_same_model():
 
 
 async def test_two_models_with_the_same_dimension_are_never_cross_scored():
-    # The Phase 1 bug: same-dimension vectors of different models were scored against each other.
+    # An early bug: same-dimension vectors of different models were scored against each other.
     repo = InMemoryVectorRepository()
     await put(repo, [chunk(model="old", embedding=(1.0, 0.0))])
 

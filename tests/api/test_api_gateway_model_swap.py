@@ -1,4 +1,4 @@
-"""M2: swapping the embedding or the chat model is a configuration change, never a code change.
+"""Swapping the embedding or the chat model is a configuration change, never a code change.
 
 Everything runs through the real GatewayModelProvider over the mock Gateway (tests/gatewaymock.py)
 and the real app, so the pinned behavior is the service's, not a fake's. Two groups:

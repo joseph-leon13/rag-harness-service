@@ -1,4 +1,4 @@
-"""PostgresFlagStore: global, durable feature flags shared by every replica (slice R).
+"""PostgresFlagStore: global, durable feature flags shared by every replica.
 
 Flags are not tenant data, so this module is allowlisted to use `global_tx` (rag.feature_flags has
 no row-level security). Reads go to the database every time: a toggle is visible to every replica

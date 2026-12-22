@@ -1,4 +1,4 @@
-"""Eval dataset model, run schemas, chunking contracts and the repository factory (Phase 0a)."""
+"""Eval dataset model, run schemas, chunking contracts and the repository factory."""
 
 import subprocess
 import sys

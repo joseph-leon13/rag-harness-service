@@ -1,4 +1,4 @@
-"""M2: at DEBUG the HTTP stack under the SDK must not log response headers or hosts.
+"""At DEBUG the HTTP stack under the SDK must not log response headers or hosts.
 
 The OpenAI SDK runs on httpx2 / httpcore2. Their DEBUG lines (`receive_response_headers.complete`,
 `connect_tcp.started host=... port=...`) carry every response header, including the Gateway's

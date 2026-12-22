@@ -1,4 +1,4 @@
-"""Synthetic generator (slice E3): determinism, gold-in-document, permissions after lifecycle."""
+"""Synthetic generator: determinism, gold-in-document, permissions after lifecycle."""
 
 import hashlib
 import json

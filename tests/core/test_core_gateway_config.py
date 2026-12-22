@@ -520,7 +520,7 @@ def pinned_gateway_version() -> str:
 
 def test_readiness_carries_the_version_the_smoke_test_compares_against() -> None:
     # v1.112.3 puts the version in the readiness body only with this switch on (the
-    # x-litellm-version header is set on LLM responses only). GW5's M1 compares litellm_version
-    # with this string; GW4 moves the startup check from the header to the body.
+    # x-litellm-version header is set on LLM responses only). The smoke test compares it with the
+    # pinned version.
     assert CONFIG["general_settings"]["allow_public_health_readiness_details"] is True
     assert pinned_gateway_version() == "1.112.3"

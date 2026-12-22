@@ -1,4 +1,4 @@
-"""Phase 3 contracts: retrieval config, settings, flags, domain additions, repository surface."""
+"""Contracts: retrieval config, settings, flags, domain additions, repository surface."""
 
 import dataclasses
 import inspect

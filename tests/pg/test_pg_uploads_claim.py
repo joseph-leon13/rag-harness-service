@@ -3,7 +3,6 @@ cleanup, and row-level security on rag.ingest_uploads exercised by UNFILTERED st
 
 The golden snapshot pins the function text and the grants; these tests pin what the SQL DOES, so a
 mutation that changes behaviour fails here even if someone regenerates the golden with it.
-(Ported from the independent review's probes of KHI-1497 slice A.)
 """
 
 import hashlib

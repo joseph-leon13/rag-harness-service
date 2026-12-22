@@ -1,4 +1,4 @@
-"""Synthetic multi-tenant dataset generator (slice E3).
+"""Synthetic multi-tenant dataset generator.
 
 `generate(config)` is a pure function of its configuration: a seeded `random.Random` and no clock,
 so the same seed gives byte-identical files and a different seed gives different ones. The LLM path

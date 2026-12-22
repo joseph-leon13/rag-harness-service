@@ -1,4 +1,4 @@
-"""Checkpointer factories: in-memory, and the Postgres one (slice C)."""
+"""Checkpointer factories: in-memory, and the Postgres one."""
 
 import asyncio
 import logging

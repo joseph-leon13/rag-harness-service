@@ -83,7 +83,7 @@ class ChunkRecord:
     # Required (keyword-only, no default) so no call site can forget it; search only compares
     # vectors of the same identity AND dimension.
     embedding_model: str = field(kw_only=True)
-    # Lexical index data (Phase 3). Only upserts carry `terms` and `identifiers`; chunks returned
+    # Lexical index data. Only upserts carry `terms` and `identifiers`; chunks returned
     # by a search have them EMPTY (the stamp and parent_id are kept).
     analyzer_version: str | None = field(default=None, kw_only=True)
     terms: Mapping[str, int] = field(default_factory=dict, kw_only=True)  # token -> tf

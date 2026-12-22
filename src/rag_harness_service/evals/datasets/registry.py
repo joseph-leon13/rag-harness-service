@@ -1,4 +1,4 @@
-"""The dataset registry (slice E2): what can be evaluated, where it comes from, how it loads.
+"""The dataset registry: what can be evaluated, where it comes from, how it loads.
 
 Only SciFact is fetched in practice; `nfcorpus`, `fiqa` and `synthetic-tech` are listed so the
 runner and the configs can name them. Licenses are recorded as the BEIR authors state them and no

@@ -1,4 +1,4 @@
-"""LLM rendering tollgate (slice E3): a fake chat model through the model provider interface."""
+"""LLM rendering tollgate: a fake chat model through the model provider interface."""
 
 import json
 from pathlib import Path

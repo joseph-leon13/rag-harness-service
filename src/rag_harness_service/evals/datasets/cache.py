@@ -1,4 +1,4 @@
-"""The eval dataset cache and downloader (slice E2).
+"""The eval dataset cache and downloader.
 
 This is the one non-Gateway network client in the package: it fetches the public BEIR archives
 (tests/modelpathgate.py restricts `httpx` to the Gateway files and this one). It never sends a
