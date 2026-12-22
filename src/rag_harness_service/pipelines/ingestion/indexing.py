@@ -135,6 +135,7 @@ async def index_document(
     department: str | None = None,
     region: str | None = None,
     tags: frozenset[str] = frozenset(),
+    job_id: str | None = None,
 ) -> int:
     """Chunk `text`, embed the chunks and replace the document; returns the chunk count.
 
@@ -142,6 +143,7 @@ async def index_document(
     (terms, identifiers, the analyzer version) whatever the retrieval settings say, and is stamped
     with the chunker version. Without one it is the legacy path: no lexical data, no stamps.
     `department`, `region` and `tags` are the document's attributes (every chunk carries them).
+    With `job_id`, the same write completes that ingest job (see VectorRepository).
     Raises what `build_document_index` raises, and whatever `guard` raises. `chunk` is the
     recursive splitter (the ingestion service passes its own module's, so a test can observe it).
     """
@@ -174,4 +176,5 @@ async def index_document(
         guard=guard,
         parents=parents,
         chunker_version=chunker_version if profile is not None else None,
+        job_id=job_id,
     )

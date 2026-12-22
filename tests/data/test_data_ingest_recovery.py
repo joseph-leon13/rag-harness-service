@@ -75,7 +75,7 @@ def build(
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = jobs or InMemoryJobRepository()
     blobs = blobs or InMemoryBlobStore()
-    vectors = InMemoryVectorRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,

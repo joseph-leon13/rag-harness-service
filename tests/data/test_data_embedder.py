@@ -263,8 +263,8 @@ async def test_an_integer_too_large_for_a_float_is_malformed_not_an_overflow_err
 
 
 def ingestion(embeddings: Embeddings, **settings):
-    vectors = InMemoryVectorRepository()
     jobs = InMemoryJobRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=make_settings(chunk_size=100, chunk_overlap=10, embed_batch_size=2, **settings),

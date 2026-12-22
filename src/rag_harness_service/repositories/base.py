@@ -58,6 +58,7 @@ class VectorRepository(NulRejectingRepository, ABC):
         guard: DocumentGuard | None = None,
         parents: Sequence[ParentBlock] = (),
         chunker_version: str | None = None,
+        job_id: str | None = None,
     ) -> int:
         """Atomically replace ALL chunks of (tenant_id, doc_id); returns chunks written.
         ValueError, nothing written, if: chunks is empty; a chunk's tenant_id/doc_id differs from
@@ -77,7 +78,11 @@ class VectorRepository(NulRejectingRepository, ABC):
         and parent_id are kept): only upserts carry them.
         A new document is owned by owner_user_id; a replacement keeps owner and created_at.
         guard runs under the per-(tenant, doc_id) write lock with the existing DocumentInfo (None if
-        absent) BEFORE anything changes; whatever it raises propagates and nothing changes."""
+        absent) BEFORE anything changes; whatever it raises propagates and nothing changes.
+        With job_id, the write also completes that ingest job (status completed, this chunk count,
+        error None) in the SAME transaction, and only while it is queued or running: otherwise
+        JobNotActiveError and nothing changes. This is the only way a job becomes completed by
+        ingestion, so a committed document is never written again by a re-run of its job."""
 
     @abstractmethod
     async def get_document_unscoped(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:
@@ -245,8 +250,9 @@ class JobRepository(NulRejectingRepository, ABC):
         error: str | None = None,
         chunk_count: int | None = None,
     ) -> IngestJob:
-        """JobNotFoundError if absent. error is overwritten (None clears it); chunk_count is kept
-        when None; updated_at is refreshed; the lease is refreshed."""
+        """JobNotFoundError if absent. A finished (completed or failed) job keeps its status:
+        JobNotActiveError on an attempt to change it. error is overwritten (None clears it);
+        chunk_count is kept when None; updated_at is refreshed; the lease is refreshed."""
 
     @abstractmethod
     async def count_active(self, tenant_id: str) -> int: ...

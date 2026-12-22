@@ -55,8 +55,6 @@ from rag_harness_service.harness.retrieval import retrieve_with_diagnostics
 from rag_harness_service.models.domain import ChunkRecord, JobStatus, ParentBlock
 from rag_harness_service.repositories import memory_lexical
 from rag_harness_service.repositories.memory import (
-    InMemoryBlobStore,
-    InMemoryJobRepository,
     InMemoryVectorRepository,
 )
 from rag_harness_service.repositories.memory_scope import visible_entries
@@ -376,13 +374,12 @@ async def build_world(
         retrieval_identifier_enabled=lexical if identifier is None else identifier,
         **stack_settings,
     )
-    blobs = InMemoryBlobStore()
     ingestion = IngestionService(
         policy=default_engine(),
         settings=stack.settings,
         vectors=stack.vectors,
-        jobs=InMemoryJobRepository(uploads=blobs),
-        blobs=blobs,
+        jobs=stack.jobs,
+        blobs=stack.blobs,
         models=stack.provider,
         breakers=stack.deps.breakers,
         profile=stack.deps.profile,

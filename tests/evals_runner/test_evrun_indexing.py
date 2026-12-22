@@ -29,13 +29,14 @@ class BrokenEmbeddings(HashingEmbeddings):
 async def test_the_service_and_the_runner_store_identical_chunks():
     settings = make_settings(chunk_size=300, chunk_overlap=30)
     models = FakeModelProvider()
-    vectors = InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(uploads=blobs)
+    vectors = InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
         vectors=vectors,
-        jobs=InMemoryJobRepository(uploads=blobs),
+        jobs=jobs,
         blobs=blobs,
         models=models,
         breakers=BreakerRegistry(failure_threshold=5, reset_timeout_s=30),

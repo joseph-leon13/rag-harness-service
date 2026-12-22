@@ -69,6 +69,12 @@ class ConflictError(ServiceError):
     code, http_status = "CONFLICT", 409
 
 
+class JobNotActiveError(ConflictError):
+    """A write to a job that already finished (or is gone); nothing was written."""
+
+    code = "JOB_NOT_ACTIVE"
+
+
 class ThreadAwaitingApprovalError(ConflictError):
     code = "THREAD_AWAITING_APPROVAL"
 

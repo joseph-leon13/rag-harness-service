@@ -14,6 +14,7 @@ from rag_harness_service.authz.scope import VisibilityScope
 from rag_harness_service.core.exceptions import (
     CandidateNotPendingError,
     IngestCapacityError,
+    JobNotActiveError,
     unavailable,
 )
 from rag_harness_service.core.security.identity import Classification
@@ -159,7 +160,8 @@ class InMemoryVectorRepository(VectorRepository):
     chunk records (terms and identifiers included); everything search returns is stripped of them,
     exactly as a SQL implementation (which never selects postings with a hit) would return it."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, jobs: "InMemoryJobRepository | None" = None) -> None:
+        self._jobs = jobs  # needed only by upserts that complete an ingest job
         self._store: dict[str, dict[str, _DocEntry]] = {}
         self._lexical = memory_lexical.LexicalIndex()
         self._lock = asyncio.Lock()
@@ -175,8 +177,11 @@ class InMemoryVectorRepository(VectorRepository):
         guard: DocumentGuard | None = None,
         parents: Sequence[ParentBlock] = (),
         chunker_version: str | None = None,
+        job_id: str | None = None,
     ) -> int:
         _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
+        if job_id is not None and self._jobs is None:
+            raise ValueError("this repository was built without a job store")
         first = chunks[0]
         async with self._lock:
             existing = self._store.get(tenant_id, {}).get(doc_id)
@@ -203,6 +208,9 @@ class InMemoryVectorRepository(VectorRepository):
                 region=first.region,
                 tags=first.tags,
             )
+            if job_id is not None:
+                # Before the store changes (there is no rollback here): nothing after it can fail.
+                await self._jobs.complete_active_job(tenant_id, job_id, len(chunks))
             self._store.setdefault(tenant_id, {})[doc_id] = _DocEntry(
                 info, tuple(chunks), tuple(parents)
             )
@@ -512,6 +520,10 @@ class InMemoryJobRepository(JobRepository):
             current = self._jobs.get((tenant_id, job_id))
             if current is None:
                 raise unavailable("job", job_id)
+            if current.status not in ACTIVE_JOB_STATUSES and current.status is not status:
+                raise JobNotActiveError(
+                    "the ingest job already finished", details={"job_id": job_id}
+                )
             now = self._clock()
             updated = dataclasses.replace(
                 current,
@@ -523,6 +535,25 @@ class InMemoryJobRepository(JobRepository):
             self._jobs[(tenant_id, job_id)] = updated
             self._leases[(tenant_id, job_id)] = now
             return updated
+
+    async def complete_active_job(self, tenant_id: str, job_id: str, chunk_count: int) -> None:
+        """For InMemoryVectorRepository.upsert_document only (see the VectorRepository contract)."""
+        async with self._lock:
+            key = (tenant_id, job_id)
+            current = self._jobs.get(key)
+            if current is None or current.status not in ACTIVE_JOB_STATUSES:
+                raise JobNotActiveError(
+                    "the ingest job is no longer active", details={"job_id": job_id}
+                )
+            now = self._clock()
+            self._jobs[key] = dataclasses.replace(
+                current,
+                status=JobStatus.COMPLETED,
+                error=None,
+                chunk_count=chunk_count,
+                updated_at=now,
+            )
+            self._leases[key] = now
 
     async def count_active(self, tenant_id: str) -> int:
         async with self._lock:

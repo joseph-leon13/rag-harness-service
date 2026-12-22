@@ -52,7 +52,7 @@ class FakeBreaker:
 
 
 class FakeBreakers:
-    """Satisfies the BreakerRegistry contract (get(name)); the real one is slice A's."""
+    """Satisfies the BreakerRegistry contract (get(name))."""
 
     def __init__(self, fail: Exception | None = None) -> None:
         self.fail = fail
@@ -94,7 +94,7 @@ class BlockingEmbeddings(HashingEmbeddings):
 def build(embeddings: Embeddings | None = None, breakers=None, **settings_overrides):
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = RecordingJobs()
-    vectors = InMemoryVectorRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     blobs = InMemoryBlobStore()
     service = IngestionService(
         policy=default_engine(),
@@ -209,7 +209,7 @@ async def test_job_goes_queued_running_completed_with_chunk_count_and_metadata()
     await service.wait_idle()
     done = await service.get_job(ALICE, job.job_id)
 
-    assert jobs.history == [JobStatus.RUNNING, JobStatus.COMPLETED]
+    assert jobs.history == [JobStatus.RUNNING]  # completion commits with the document
     assert done.status is JobStatus.COMPLETED
     assert done.error is None
     assert done.chunk_count and done.chunk_count > 1

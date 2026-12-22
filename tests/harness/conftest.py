@@ -33,6 +33,8 @@ from rag_harness_service.harness.memory.episodic import InMemoryEpisodicMemory
 from rag_harness_service.harness.skills.loader import FileSkillLoader
 from rag_harness_service.models.domain import ChunkRecord
 from rag_harness_service.repositories.memory import (
+    InMemoryBlobStore,
+    InMemoryJobRepository,
     InMemoryTraceRepository,
     InMemoryVectorRepository,
 )
@@ -73,6 +75,8 @@ class Stack:
     synth: ScriptedChatModel
     fast: ScriptedChatModel
     vectors: InMemoryVectorRepository
+    jobs: InMemoryJobRepository
+    blobs: InMemoryBlobStore
     traces: InMemoryTraceRepository
     episodic: InMemoryEpisodicMemory
     flag_store: InMemoryFlagStore
@@ -166,7 +170,9 @@ def stack_factory() -> StackFactory:
         fast = ScriptedChatModel(**fast_kwargs)
         embeddings = HashingEmbeddings()
         provider = FakeModelProvider(chat={"smart": synth, "fast": fast}, embeddings=embeddings)
-        vectors = InMemoryVectorRepository()
+        blobs = InMemoryBlobStore()
+        jobs = InMemoryJobRepository(uploads=blobs)
+        vectors = InMemoryVectorRepository(jobs=jobs)
         saver = saver if saver is not None else InMemorySaver()
         deps = HarnessDeps(
             settings=settings,
@@ -193,6 +199,8 @@ def stack_factory() -> StackFactory:
             synth=synth,
             fast=fast,
             vectors=vectors,
+            jobs=jobs,
+            blobs=blobs,
             traces=traces,
             episodic=episodic,
             flag_store=flag_store,

@@ -110,7 +110,7 @@ def _build(embeddings: Embeddings | None = None, *, sleep=None, **settings_overr
     settings_overrides.setdefault("embed_batch_size", 256)
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = RecordingJobs()
-    vectors = InMemoryVectorRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
@@ -220,7 +220,7 @@ async def test_transient_then_success_completes_and_stores_chunks_once():
         retry_delay(job.job_id, 1, 5.0, 60.0),
         retry_delay(job.job_id, 2, 5.0, 60.0),
     ]
-    assert jobs.history == [JobStatus.RUNNING, JobStatus.COMPLETED]
+    assert jobs.history == [JobStatus.RUNNING]  # completion commits with the document
     assert await vectors.count("tenant-a") == done.chunk_count
     assert done.chunk_count and done.chunk_count > 1
 
@@ -408,6 +408,7 @@ class FlakyVectors(InMemoryVectorRepository):
 def _build_with(vectors, *, sleep, **settings_overrides):
     settings = make_settings(chunk_size=200, chunk_overlap=20, **settings_overrides)
     jobs = RecordingJobs()
+    vectors._jobs = jobs  # the scripted repository is built before its job store
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
@@ -450,6 +451,25 @@ async def test_a_permanent_database_error_fails_at_once():
     assert sleep.delays == []
 
 
+async def test_a_job_that_cannot_be_read_is_left_for_recovery_and_keeps_its_upload():
+    """An earlier attempt may have committed; without the job's word, "failed" would be a guess."""
+    service, jobs = _build_with(
+        FlakyVectors(pg_errors.UniqueViolation(), failures=100), sleep=RecordingSleep()
+    )
+    readable = jobs.get
+
+    async def unreadable(tenant_id, job_id):
+        raise PoolTimeout()
+
+    jobs.get = unreadable
+    job = await _submit(service)
+    await service.wait_idle()
+    jobs.get = readable
+
+    assert (await service.get_job(ALICE, job.job_id)).status is JobStatus.RUNNING
+    assert await service._blobs.get("tenant-a", job.job_id) is not None
+
+
 # --- the retry wait against the lease, the sweep and recovery -----------------------------------
 
 
@@ -471,7 +491,7 @@ def _durable_service(jobs, blobs, embeddings, *, sleep=None, vectors=None):
     settings = make_settings(
         chunk_size=200, chunk_overlap=20, embed_batch_size=256, ingest_retry_max_attempts=3
     )
-    vectors = vectors or InMemoryVectorRepository()
+    vectors = vectors or InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
@@ -572,7 +592,7 @@ async def test_a_plain_error_logs_its_class_at_error_and_its_text_only_at_debug(
     )
 
 
-# --- status writes: a failed write never fails a job whose content is stored ---
+# --- status writes: a failed running write leaves the job for recovery ---
 
 
 class FlakyStatusJobs(InMemoryJobRepository):
@@ -593,58 +613,6 @@ class FlakyStatusJobs(InMemoryJobRepository):
         return await super().update(
             tenant_id, job_id, status=status, error=error, chunk_count=chunk_count
         )
-
-
-async def test_a_completed_write_blip_is_retried_and_the_job_completes():
-    blobs = InMemoryBlobStore()
-    jobs = FlakyStatusJobs(JobStatus.COMPLETED, pg_errors.AdminShutdown(), 1, uploads=blobs)
-    sleep = RecordingSleep()
-    service, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=sleep)
-
-    job = await _submit(service)
-    await service.wait_idle()
-
-    done = await jobs.get(ALICE.tenant_id, job.job_id)
-    assert done.status is JobStatus.COMPLETED
-    assert jobs.attempts == 2
-    assert sleep.delays == [retry_delay(job.job_id, 1, 5.0, 60.0)]
-    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
-    assert await blobs.get(ALICE.tenant_id, job.job_id) is None
-
-
-@pytest.mark.parametrize(
-    ("error", "failures"),
-    # A blip is retried three times before the job is left; a permanent error is not retried.
-    [(pg_errors.AdminShutdown(), 3), (pg_errors.CheckViolation(), 1)],
-    ids=["blip", "permanent"],
-)
-async def test_a_completed_write_that_cannot_be_made_leaves_the_job_for_recovery(error, failures):
-    clock = Clock()
-    blobs = InMemoryBlobStore()
-    jobs = FlakyStatusJobs(JobStatus.COMPLETED, error, failures, clock=clock, uploads=blobs)
-    first, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
-
-    job = await _submit(first)
-    await first.wait_idle()
-
-    # The content is stored, so the job is NOT failed, and its upload is kept for the re-run.
-    left = await jobs.get(ALICE.tenant_id, job.job_id)
-    assert left.status is JobStatus.RUNNING
-    assert left.error is None
-    assert await vectors.count(ALICE.tenant_id) > 0
-    assert await blobs.get(ALICE.tenant_id, job.job_id) is not None
-
-    # Recovery re-runs it (the upsert replaces the same chunks) and records COMPLETED.
-    second, _ = _durable_service(jobs, blobs, HashingEmbeddings(), vectors=vectors)
-    maintenance = _maintenance(jobs, second)
-    clock.advance(LEASE_SECONDS + 1)
-    assert await maintenance.run_once() == (0, 1, 0)
-    await second.wait_idle()
-
-    done = await jobs.get(ALICE.tenant_id, job.job_id)
-    assert done.status is JobStatus.COMPLETED
-    assert await vectors.count(ALICE.tenant_id) == done.chunk_count
-    assert await blobs.get(ALICE.tenant_id, job.job_id) is None
 
 
 async def test_a_running_write_blip_that_outlasts_the_attempts_leaves_the_job_queued():
@@ -684,7 +652,7 @@ async def test_a_status_write_failure_log_line_carries_the_class_not_the_text(ca
     caplog.set_level(logging.DEBUG, logger="rag_harness_service")
     canary = "canary-status-text-77"
     blobs = InMemoryBlobStore()
-    jobs = FlakyStatusJobs(JobStatus.COMPLETED, pg_errors.AdminShutdown(canary), 3, uploads=blobs)
+    jobs = FlakyStatusJobs(JobStatus.RUNNING, pg_errors.AdminShutdown(canary), 3, uploads=blobs)
     service, _ = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
 
     job = await _submit(service)
@@ -729,12 +697,13 @@ async def test_a_retry_after_an_open_breaker_waits_for_the_probe_and_completes()
         chunk_size=200, chunk_overlap=20, embed_batch_size=256, ingest_retry_max_attempts=3
     )
     embeddings = ScriptedEmbeddings("timeout", failures=1)
-    vectors = InMemoryVectorRepository()
+    jobs = InMemoryJobRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
         vectors=vectors,
-        jobs=InMemoryJobRepository(),
+        jobs=jobs,
         blobs=InMemoryBlobStore(),
         models=FakeModelProvider(embeddings=embeddings),
         breakers=BreakerRegistry(failure_threshold=1, reset_timeout_s=30.0, clock=clock),
@@ -767,33 +736,3 @@ def test_seconds_until_probe_counts_down_and_is_zero_when_closed_or_half_open():
     assert breaker.seconds_until_probe() == 18.0
     clock.now += 18.0
     assert breaker.seconds_until_probe() == 0.0
-
-
-async def test_a_completed_write_that_never_succeeds_fails_only_once_recovery_runs_out():
-    """The documented bound: recovery re-runs the job up to its budget, then the sweep fails it
-    (INGEST_INTERRUPTED) and deletes the upload; the chunks it stored stay stored."""
-    clock = Clock()
-    blobs = InMemoryBlobStore()
-    jobs = FlakyStatusJobs(
-        JobStatus.COMPLETED, pg_errors.CheckViolation(), 100, clock=clock, uploads=blobs
-    )
-    first, vectors = _durable_service(jobs, blobs, HashingEmbeddings(), sleep=RecordingSleep())
-    job = await _submit(first)
-    await first.wait_idle()
-
-    later, _ = _durable_service(jobs, blobs, HashingEmbeddings(), vectors=vectors)
-    maintenance = _maintenance(jobs, later)  # max_recoveries=2
-    for _ in range(2):
-        clock.advance(LEASE_SECONDS + 1)
-        assert await maintenance.run_once() == (0, 1, 0)
-        await later.wait_idle()
-        assert (await jobs.get(ALICE.tenant_id, job.job_id)).status is JobStatus.RUNNING
-
-    clock.advance(LEASE_SECONDS * 2)
-    assert await maintenance.run_once() == (0, 0, 1)
-    failed = await jobs.get(ALICE.tenant_id, job.job_id)
-    assert failed.status is JobStatus.FAILED
-    assert failed.error.startswith("INGEST_INTERRUPTED")
-    assert jobs.attempts == 3
-    assert await vectors.count(ALICE.tenant_id) > 0
-    assert await blobs.get(ALICE.tenant_id, job.job_id) is None

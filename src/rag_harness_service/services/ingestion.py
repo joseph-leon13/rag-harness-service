@@ -13,6 +13,7 @@ from rag_harness_service.core.config import Settings
 from rag_harness_service.core.exceptions import (
     CircuitOpenError,
     InvalidRequestError,
+    JobNotActiveError,
     PayloadTooLargeError,
     ServiceError,
     ServiceUnavailableError,
@@ -127,9 +128,9 @@ class _IngestRetryExhaustedError(Exception):
 
 
 class _LeftForRecoveryError(Exception):
-    """Internal: a job status write could not be made. The job is NOT failed and its upload is
-    kept: like a crash, recovery claims it once its lease lapses and re-runs it (the store step is
-    an idempotent upsert), within its recovery budget; past that budget the sweep fails it."""
+    """Internal: the job's state could not be written or confirmed. The job is NOT failed and its
+    upload is kept: like a crash, recovery claims it once its lease lapses (if it is still active)
+    and re-runs it, within its recovery budget; past that budget the sweep fails it."""
 
 
 class IngestionService:
@@ -408,46 +409,68 @@ class IngestionService:
             # The scope is bound here, in the coroutine that owns the whole job.
             with trace_scope(job.job_id):
                 async with self._slots:
-                    await self._write_status(job, status=JobStatus.RUNNING)
-                    chunk_count = await self._ingest_with_retry(
+                    await self._write_running(job)
+                    # The upsert inside also completes the job, in one transaction.
+                    await self._ingest_with_retry(
                         identity, job, content, content_type, embedding_model
                     )
-                    # The content is stored now: from here the job is never marked failed. A
-                    # COMPLETED write that cannot be made leaves the job for recovery instead.
-                    try:
-                        await self._write_status(
-                            job, status=JobStatus.COMPLETED, chunk_count=chunk_count
-                        )
-                    except _LeftForRecoveryError:
-                        raise
-                    except Exception as exc:
-                        raise _LeftForRecoveryError() from exc
                     await self._discard_upload(job)
                     return "completed"
         except asyncio.CancelledError:
             logger.info("ingest job %s cancelled; left for recovery", job.job_id)
             raise
         except _LeftForRecoveryError as left:
-            logger.error(
-                "ingest job %s status write failed (%s); left for recovery",
-                job.job_id,
-                type(left.__cause__).__name__,
-            )
-            return "left_for_recovery"
+            return self._left_for_recovery(job, left)
+        except JobNotActiveError as exc:
+            return await self._settle_finished(job, exc)
         except _IngestRetryExhaustedError as exhausted:
             # `__cause__` is always set (raised via `raise ... from exc`).
             exc = exhausted.__cause__ if exhausted.__cause__ is not None else exhausted
-            self._log_failure(job, exc)
-            await self._mark_failed(job, _public_error(exc, attempts=exhausted.attempts))
-            await self._discard_upload(job)
-            return "failed"
+            return await self._give_up(job, exc, _public_error(exc, attempts=exhausted.attempts))
         except Exception as exc:
-            self._log_failure(job, exc)
-            await self._mark_failed(job, _public_error(exc))
-            await self._discard_upload(job)
-            return "failed"
+            return await self._give_up(job, exc, _public_error(exc))
 
-    def _log_failure(self, job: IngestJob, exc: Exception) -> None:
+    def _left_for_recovery(self, job: IngestJob, left: _LeftForRecoveryError) -> str:
+        logger.error(
+            "ingest job %s status write failed (%s); left for recovery",
+            job.job_id,
+            type(left.__cause__).__name__,
+        )
+        return "left_for_recovery"
+
+    async def _settle_finished(self, job: IngestJob, refusal: Exception) -> str:
+        """The job had already finished (this run's own commit whose reply was lost, another
+        worker, or the sweep), so this run wrote nothing: report what the job says."""
+        try:
+            stored = await self._jobs.get(job.tenant_id, job.job_id)
+        except Exception as exc:
+            left = _LeftForRecoveryError()
+            left.__cause__ = exc
+            return self._left_for_recovery(job, left)
+        logger.info("ingest job %s already finished (%s)", job.job_id, type(refusal).__name__)
+        await self._discard_upload(job)
+        completed = stored is not None and stored.status is JobStatus.COMPLETED
+        return "completed" if completed else "failed"
+
+    async def _give_up(self, job: IngestJob, exc: BaseException, error: str) -> str:
+        """The one place a run fails its job. A commit can succeed and its reply be lost, so the
+        job is read first: a completed job is never reported failed."""
+        try:
+            stored = await self._jobs.get(job.tenant_id, job.job_id)
+        except Exception as read_error:
+            # An earlier attempt may have committed and the job cannot say: do not guess.
+            left = _LeftForRecoveryError()
+            left.__cause__ = read_error
+            return self._left_for_recovery(job, left)
+        if stored is not None and stored.status is JobStatus.COMPLETED:
+            return await self._settle_finished(job, exc)
+        self._log_failure(job, exc)
+        if not await self._mark_failed(job, error):  # it finished after the read above
+            return await self._settle_finished(job, exc)
+        await self._discard_upload(job)
+        return "failed"
+
+    def _log_failure(self, job: IngestJob, exc: BaseException) -> None:
         if isinstance(exc, ServiceError):
             # One line: kind and class only. The chained exception text (it can carry an
             # upstream response) and the traceback stay at DEBUG.
@@ -469,20 +492,17 @@ class IngestionService:
             )
             logger.debug("ingest job %s failure detail", job.job_id, exc_info=exc)
 
-    async def _write_status(
-        self, job: IngestJob, *, status: JobStatus, chunk_count: int | None = None
-    ) -> None:
-        """Write a job status, retrying a database blip with the ingest retry policy. A permanent
-        error is re-raised; a blip that outlasts the attempts raises `_LeftForRecoveryError`. The
-        job stays in `active_job_keys` meanwhile, so its lease is heartbeated through the waits."""
+    async def _write_running(self, job: IngestJob) -> None:
+        """Mark the job running, retrying a database blip with the ingest retry policy. A permanent
+        error is re-raised (JobNotActiveError: the job already finished); a blip that outlasts the
+        attempts raises `_LeftForRecoveryError`. The job stays in `active_job_keys` meanwhile, so
+        its lease is heartbeated through the waits."""
         settings = self._settings
         max_attempts = settings.ingest_retry_max_attempts
         attempt = 1
         while True:
             try:
-                await self._jobs.update(
-                    job.tenant_id, job.job_id, status=status, chunk_count=chunk_count
-                )
+                await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.RUNNING)
                 return
             except Exception as exc:
                 if not is_transient_database_error(exc):
@@ -500,7 +520,7 @@ class IngestionService:
                     "ingest job %s %s status write failed (attempt %d of %d, %s): "
                     "retrying in %.2fs",
                     job.job_id,
-                    status.value,
+                    JobStatus.RUNNING.value,
                     attempt,
                     max_attempts,
                     type(exc).__name__,
@@ -534,7 +554,7 @@ class IngestionService:
         while True:
             try:
                 return await self._ingest(identity, job, content, content_type, embedding_model)
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, JobNotActiveError):
                 raise
             except Exception as exc:
                 if not is_transient(exc) or attempt >= max_attempts:
@@ -600,10 +620,16 @@ class IngestionService:
                 DocAttributes(job.classification, job.department, job.region, job.tags),
             ),
             chunk=chunk_text,  # this module's name, so a test can observe the chunking thread
+            job_id=job.job_id,
         )
 
-    async def _mark_failed(self, job: IngestJob, error: str) -> None:
+    async def _mark_failed(self, job: IngestJob, error: str) -> bool:
+        """False only when the job had already finished, so nothing was written."""
         try:
             await self._jobs.update(job.tenant_id, job.job_id, status=JobStatus.FAILED, error=error)
+        except JobNotActiveError:
+            logger.info("ingest job %s already finished; not marked failed", job.job_id)
+            return False
         except Exception:
             logger.exception("could not record failure of ingest job %s", job.job_id)
+        return True

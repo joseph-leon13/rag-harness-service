@@ -48,7 +48,7 @@ class Rig:
         self.now = now
         self.blobs = InMemoryBlobStore()
         self.jobs = InMemoryJobRepository(uploads=self.blobs)
-        self.vectors = InMemoryVectorRepository()
+        self.vectors = InMemoryVectorRepository(jobs=self.jobs)
         self.service = IngestionService(
             policy=default_engine(),
             settings=make_settings(chunk_size=200, chunk_overlap=20),

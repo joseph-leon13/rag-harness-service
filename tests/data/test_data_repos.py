@@ -82,13 +82,13 @@ async def test_job_lifecycle_records_error_and_chunk_count():
     await repo.create(make_job())
 
     running = await repo.update("t1", "j1", status=JobStatus.RUNNING)
-    failed = await repo.update("t1", "j1", status=JobStatus.FAILED, error="boom")
+    noted = await repo.update("t1", "j1", status=JobStatus.RUNNING, error="boom")
     done = await repo.update("t1", "j1", status=JobStatus.COMPLETED, chunk_count=3)
 
     assert running.status is JobStatus.RUNNING
-    assert failed.error == "boom"
+    assert noted.error == "boom"
     assert done.status is JobStatus.COMPLETED and done.chunk_count == 3
-    assert done.error is None
+    assert done.error is None  # each update overwrites it
     assert done.updated_at >= NOW
 
 

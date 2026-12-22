@@ -38,13 +38,15 @@ def settings(**overrides):
 
 def build_service(*, profile, embeddings=None, vectors=None, lexical_retrieval=True):
     cfg = settings(retrieval_lexical_enabled=lexical_retrieval)
-    vectors = vectors or InMemoryVectorRepository()
     blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(uploads=blobs)
+    vectors = vectors or InMemoryVectorRepository()
+    vectors._jobs = jobs  # a store reused by a second service completes that service's jobs
     service = IngestionService(
         policy=default_engine(),
         settings=cfg,
         vectors=vectors,
-        jobs=InMemoryJobRepository(uploads=blobs),
+        jobs=jobs,
         blobs=blobs,
         models=FakeModelProvider(embeddings=embeddings) if embeddings else FakeModelProvider(),
         breakers=BreakerRegistry(failure_threshold=5, reset_timeout_s=30),

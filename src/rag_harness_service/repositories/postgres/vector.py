@@ -1,4 +1,4 @@
-"""PostgresVectorRepository (slice V): exact (no ANN index) tenant-scoped vector search.
+"""PostgresVectorRepository: exact (no ANN index) tenant-scoped vector search.
 
 Every statement runs inside db.tenant_tx(tenant_id) (RLS + an explicit tenant predicate). Every
 read on behalf of a caller (search, counts, parents, visible documents) is built in visible.py from
@@ -32,6 +32,7 @@ from rag_harness_service.repositories.base import (
 )
 from rag_harness_service.repositories.memory import _validate_chunks
 from rag_harness_service.repositories.postgres import lexical, visible
+from rag_harness_service.repositories.postgres.jobs import complete_active_job
 
 if TYPE_CHECKING:
     from rag_harness_service.repositories.postgres.database import PostgresDatabase
@@ -107,6 +108,7 @@ class PostgresVectorRepository(VectorRepository):
         guard: DocumentGuard | None = None,
         parents: Sequence[ParentBlock] = (),
         chunker_version: str | None = None,
+        job_id: str | None = None,
     ) -> int:
         _validate_chunks(tenant_id, doc_id, chunks, parents, chunker_version)
         first = chunks[0]
@@ -165,6 +167,9 @@ class PostgresVectorRepository(VectorRepository):
                 await cur.executemany(_INSERT_PARENT, parent_rows)
             await cur.executemany(_INSERT_CHUNK, rows)
             await lexical.insert_index_rows(cur, tenant_id, doc_id, chunks)
+            if job_id is not None:
+                # Last: the job row is locked (heartbeats wait on it) only until the commit.
+                await complete_active_job(cur, tenant_id, job_id, len(chunks))
         return len(chunks)
 
     async def get_document_unscoped(self, tenant_id: str, doc_id: str) -> DocumentInfo | None:

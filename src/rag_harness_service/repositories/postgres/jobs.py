@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from psycopg.errors import UniqueViolation
 
-from rag_harness_service.core.exceptions import IngestCapacityError, unavailable
+from rag_harness_service.core.exceptions import (
+    IngestCapacityError,
+    JobNotActiveError,
+    unavailable,
+)
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.models.domain import IngestJob, JobStatus
 from rag_harness_service.repositories.base import JobRepository
@@ -44,6 +48,26 @@ def _to_job(row: dict[str, Any]) -> IngestJob:
         region=row["region"],
         tags=frozenset(row["tags"]),
     )
+
+
+async def complete_active_job(cur: Any, tenant_id: str, job_id: str, chunk_count: int) -> None:
+    """Complete a job inside the CALLER's transaction (the document upsert). The row is locked
+    until that commit; take it last, after the document lock and rows (see ADR 0005)."""
+    await cur.execute(
+        "UPDATE rag.ingest_jobs SET status = %s, error = NULL, chunk_count = %s, "
+        "updated_at = %s, lease_at = now() "
+        "WHERE tenant_id = %s AND job_id = %s AND status = ANY(%s)",
+        (
+            JobStatus.COMPLETED.value,
+            chunk_count,
+            datetime.now(UTC),
+            tenant_id,
+            job_id,
+            list(_ACTIVE),
+        ),
+    )
+    if cur.rowcount == 0:
+        raise JobNotActiveError("the ingest job is no longer active", details={"job_id": job_id})
 
 
 class PostgresJobRepository(JobRepository):
@@ -124,10 +148,29 @@ class PostgresJobRepository(JobRepository):
             await cur.execute(
                 "UPDATE rag.ingest_jobs SET status = %s, error = %s, "
                 "chunk_count = COALESCE(%s, chunk_count), updated_at = %s, lease_at = now() "
-                f"WHERE tenant_id = %s AND job_id = %s RETURNING {_COLUMNS}",
-                (status.value, error, chunk_count, datetime.now(UTC), tenant_id, job_id),
+                "WHERE tenant_id = %s AND job_id = %s AND (status = ANY(%s) OR status = %s) "
+                f"RETURNING {_COLUMNS}",
+                (
+                    status.value,
+                    error,
+                    chunk_count,
+                    datetime.now(UTC),
+                    tenant_id,
+                    job_id,
+                    list(_ACTIVE),
+                    status.value,
+                ),
             )
             row = await cur.fetchone()
+            if row is None:
+                await cur.execute(
+                    "SELECT 1 FROM rag.ingest_jobs WHERE tenant_id = %s AND job_id = %s",
+                    (tenant_id, job_id),
+                )
+                if await cur.fetchone() is not None:
+                    raise JobNotActiveError(
+                        "the ingest job already finished", details={"job_id": job_id}
+                    )
         if row is None:
             raise unavailable("job", job_id)
         return _to_job(row)

@@ -66,9 +66,10 @@ def build_repositories(settings: Settings) -> Repositories:
         )
     eval_dataset = InMemoryEvalDatasetRepository()
     blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(uploads=blobs)
     return Repositories(
-        vectors=InMemoryVectorRepository(),
-        jobs=InMemoryJobRepository(uploads=blobs),
+        vectors=InMemoryVectorRepository(jobs=jobs),
+        jobs=jobs,
         traces=InMemoryTraceRepository(),
         feedback=InMemoryFeedbackRepository(eval_dataset),
         eval_dataset=eval_dataset,

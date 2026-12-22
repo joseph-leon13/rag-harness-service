@@ -95,14 +95,15 @@ def build_env(*, with_profile: bool = True, **settings_overrides) -> Env:
     embeddings = HashingEmbeddings(256)
     models = FakeModelProvider(embeddings=embeddings)
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30)
-    vectors = InMemoryVectorRepository()
     profile = tech_profile() if with_profile else None
     blobs = InMemoryBlobStore()
+    jobs = InMemoryJobRepository(uploads=blobs)
+    vectors = InMemoryVectorRepository(jobs=jobs)
     ingestion = IngestionService(
         policy=default_engine(),
         settings=settings,
         vectors=vectors,
-        jobs=InMemoryJobRepository(uploads=blobs),
+        jobs=jobs,
         blobs=blobs,
         models=models,
         breakers=breakers,

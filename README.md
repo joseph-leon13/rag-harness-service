@@ -385,10 +385,9 @@ job starts a fresh attempt budget, so one upload gets at most
 `(INGEST_MAX_RECOVERIES + 1) * INGEST_RETRY_MAX_ATTEMPTS` attempts. While the embedding breaker
 is open, a retry first waits until the breaker lets a probe through, then backs off, so a 30 s
 breaker does not use up the 5 s and 10 s retries (that wait comes on top of the backoff cap). Job status writes retry database blips the same
-way. A `completed` write that cannot be made does not fail the job: it is left for recovery, which
-re-runs it (the store step replaces the same chunks). Only if that keeps failing past
-`INGEST_MAX_RECOVERIES` does the sweep mark it `failed` (`INGEST_INTERRUPTED`); its stored chunks
-stay, so check the document list before submitting it again.
+way. A job is marked `completed` in the same transaction that stores its document, so a stored
+document is never written again by its job and its job is never reported `failed`
+([ADR 0005](docs/adr/0005-transactions-isolation-and-at-least-once-ingest.md)).
 Per-thread locks are per process, so **run exactly one app replica** (or use sticky routing by
 thread) until a cross-replica design exists. If you scale out, keep the connection budget:
 `replicas * (DB_POOL_MAX_SIZE + CHECKPOINT_POOL_MAX_SIZE) + 10 <= max_connections` (100 in the

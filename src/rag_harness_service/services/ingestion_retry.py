@@ -2,8 +2,8 @@
 or a database blip).
 
 This is the longer-horizon layer above the per-call SDK retry (`model_max_attempts`, sub-second
-backoff). `_ingest` is idempotent (content-hash doc_id, upsert replaces, nothing stored on
-failure), so re-running it after a transient failure is safe.
+backoff). Re-running `_ingest` is safe: its one write is a transaction that also completes the job,
+so it either stored nothing or the re-run is refused (JobNotActiveError).
 
 Classification is by structured fields only, never message text (an SDK message may carry a
 response body): the upstream `kind` from `describe_upstream_error`, and the SQLSTATE of a database

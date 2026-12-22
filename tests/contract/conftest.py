@@ -47,8 +47,8 @@ class MemoryRepos:
 
     def __init__(self) -> None:
         self.eval_dataset = InMemoryEvalDatasetRepository()
-        self.vectors = InMemoryVectorRepository()
         self.jobs = InMemoryJobRepository()
+        self.vectors = InMemoryVectorRepository(jobs=self.jobs)
         self.traces = InMemoryTraceRepository()
         self.feedback = InMemoryFeedbackRepository(eval_dataset=self.eval_dataset)
         self.episodes = InMemoryEpisodicMemory()

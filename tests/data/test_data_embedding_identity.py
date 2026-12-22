@@ -113,13 +113,14 @@ async def test_ingestion_and_retrieval_agree_on_the_identity_so_the_chunk_is_fou
         embedding_query_prefix="query: ",
         embedding_dimensions=256,
     )
-    vectors = InMemoryVectorRepository()
+    jobs = InMemoryJobRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     service = IngestionService(
         policy=default_engine(),
         settings=settings,
         vectors=vectors,
-        jobs=InMemoryJobRepository(),
+        jobs=jobs,
         blobs=InMemoryBlobStore(),
         models=provider,
         breakers=breakers,
@@ -169,14 +170,15 @@ async def test_a_spec_change_after_ingestion_makes_the_chunks_stale_not_mixed(la
         "embedding_dimensions": 256,
     }
     provider = FakeModelProvider(embeddings=HashingEmbeddings(256))
-    vectors = InMemoryVectorRepository()
+    jobs = InMemoryJobRepository()
+    vectors = InMemoryVectorRepository(jobs=jobs)
     breakers = BreakerRegistry(failure_threshold=5, reset_timeout_s=30.0)
     identity = Identity("tenant-a", "alice", Classification.INTERNAL)
     service = IngestionService(
         policy=default_engine(),
         settings=make_settings(**base),
         vectors=vectors,
-        jobs=InMemoryJobRepository(),
+        jobs=jobs,
         blobs=InMemoryBlobStore(),
         models=provider,
         breakers=breakers,
