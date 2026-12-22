@@ -212,6 +212,9 @@ class TraceRecord:
     max_classification: Classification | None = None  # highest classification retrieved
     retrieval_config_hash: str | None = None
     retrieval_diagnostics: Mapping[str, Any] | None = None  # RetrievalDiagnostics.to_public()
+    # Every document behind the thread's history at this answer, this turn's included: a turn whose
+    # own trace was lost is still accounted for. Empty on traces written before it was recorded.
+    source_doc_ids: tuple[str, ...] = ()
 
 
 class FeedbackCandidateState(StrEnum):

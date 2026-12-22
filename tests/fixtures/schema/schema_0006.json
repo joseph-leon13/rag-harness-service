@@ -2299,6 +2299,16 @@
             "not_null": false,
             "position": 22,
             "type": "jsonb"
+          },
+          {
+            "collation": null,
+            "default": "'{}'::text[]",
+            "generated": "",
+            "identity": "",
+            "name": "source_doc_ids",
+            "not_null": true,
+            "position": 23,
+            "type": "text[]"
           }
         ],
         "constraints": {

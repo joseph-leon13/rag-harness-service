@@ -24,15 +24,19 @@ def test_every_state_field_is_classified_exactly_once():
     assert THREAD_SCOPED_FIELDS.isdisjoint(PER_TURN_DEFAULTS.keys())
 
 
-def test_only_the_messages_field_has_a_reducer():
+def test_only_the_thread_accumulating_fields_have_a_reducer():
     hints = typing.get_type_hints(HarnessState, include_extras=True)
+    unwrapped = {
+        name: typing.get_args(hint)[0] if typing.get_origin(hint) is typing.NotRequired else hint
+        for name, hint in hints.items()
+    }
     reducers = {
         name
-        for name, hint in hints.items()
+        for name, hint in unwrapped.items()
         if typing.get_origin(hint) is typing.Annotated
         and any(callable(meta) for meta in hint.__metadata__)
     }
-    assert reducers == {"messages"}
+    assert reducers == {"messages", "source_doc_ids"}
 
 
 def test_new_turn_input_resets_every_per_turn_field_and_never_touches_thread_fields():

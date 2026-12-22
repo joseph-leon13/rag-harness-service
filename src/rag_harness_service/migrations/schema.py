@@ -293,6 +293,12 @@ traces = sa.Table(
     _timestamp("created_at"),
     sa.Column("retrieval_config_hash", sa.Text(), nullable=True),
     sa.Column("retrieval_diagnostics", postgresql.JSONB(), nullable=True),
+    sa.Column(
+        "source_doc_ids",
+        postgresql.ARRAY(sa.Text()),
+        nullable=False,
+        server_default=sa.text("'{}'::text[]"),
+    ),
     sa.PrimaryKeyConstraint("tenant_id", "trace_id", name="traces_pkey"),
     sa.CheckConstraint("origin IN ('api','eval')", name="traces_origin_check"),
     sa.CheckConstraint(

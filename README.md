@@ -81,7 +81,8 @@ document returns the same `404` as one that does not exist. Inside a tenant, a d
 may not read, another user's thread and a review candidate whose sources the caller may not read
 are byte-identical to a missing one too (status, headers and body; a test enumerates every
 id-bearing operation). The exception is job status: any user of a tenant who holds a job id can
-read it (see "Authorization gaps").
+read it (see "Authorization gaps"). The design, how it is tested and the alternatives declined are in
+[ADR 0004](docs/adr/0004-one-compiled-visibility-predicate.md).
 
 ### Where this is going
 
@@ -109,7 +110,9 @@ from a local model, not published benchmark results.
 | SciFact, Recall@10 | 300 | 0.771 | 0.788 | **0.837** | +0.066 [+0.035, +0.102] |
 | Synthetic multi-tenant, nDCG@10 | 24 of 54 | 0.920 | 0.985 | **0.985** | +0.065 [+0.008, +0.129] |
 
-Hidden-document leaks and permission violations were zero in every run.
+Hidden-document leaks and permission violations were zero in every run. Adding the permission filter
+later changed none of the 1,062 per-query results and caused no measurable slowdown on Postgres
+([details and limits](benchmarks/baselines/README.md#before-and-after-permission-filtering-2026-12-21)).
 
 - **The decision was registered first.** `benchmarks/decision_rules.yaml` (adopt if nDCG@10 rises
   by at least 0.01 with a confidence interval above zero, no dataset drops by more than 0.02, and
@@ -244,7 +247,7 @@ exits 1 if anything is pending) applies the Alembic revisions in
 `src/rag_harness_service/migrations/versions/` and then the LangGraph checkpointer tables as the
 owner role, under an advisory lock, one transaction per revision. Revisions are hand-written,
 frozen and forward-only (a downgrade raises); a committed catalog snapshot
-(`tests/fixtures/schema/schema_0005.json`) pins what the revisions up to `0005` must build. It
+(`tests/fixtures/schema/schema_0006.json`) pins what the revisions up to `0006` must build. It
 refuses a database it cannot classify: tables without a revision record or a revision this build
 does not know. A database left by the earlier numbered-SQL runner (ledger `rag.schema_migrations`)
 is adopted once, in place, and the report line says so: the ledger must hold exactly the known
@@ -459,7 +462,9 @@ failures are a `500` with no stack trace.
 Write rule: a caller may only write what it can read (classification, department, region, tags
 within its own scope). Widening an existing document (a lower classification, a dropped or changed
 department or region, a removed gate tag) needs the admin's `document.widen` action. The default
-`doc_id` derives from tenant, user and the bytes; an explicit `doc_id` that is taken answers `409`.
+`doc_id` derives from tenant, user and the bytes. An explicit `doc_id` that already exists replaces
+the document if the caller can read it and is its owner or an admin; another reader gets `403`, and
+a caller who cannot read it gets `409`.
 
 Threads are bound to the (tenant, user) pair: the internal key is
 `tenant:sha256(user_id)[:16]:thread_id`. Another tenant's thread, or another user's thread in the
@@ -805,8 +810,8 @@ Retrieval:
 
 Authorization gaps (known, not fixed):
 
-- An explicit `doc_id` that is taken answers `409`, which reveals that the id exists in the tenant,
-  and a user can occupy an explicit `doc_id` (for example a high-clearance user) so that other
+- An explicit `doc_id` taken by a document the caller cannot read answers `409`, which reveals that
+  the id exists in the tenant, and a user can occupy an explicit `doc_id` (for example a high-clearance user) so that other
   users cannot use it. The default `doc_id` includes the user, so it has neither problem.
 - Job status is tenant-wide: any user of a tenant who holds a job id can read its classification,
   attributes, source name and error. Job ids are random, but they are not scoped to the submitter.
@@ -816,7 +821,7 @@ Authorization gaps (known, not fixed):
   tenant only.
 - Stored thread text (checkpoints) is not scrubbed when a document is deleted, reclassified or a
   clearance is lowered; the thread is refused with `409 THREAD_STALE`, but the text stays at rest.
-- Feature flags are process-wide (operator-only), not per tenant.
+- Feature flags apply to every tenant (operator-only); there are no per-tenant overrides.
 - Card redaction is a heuristic. It redacts any run of adjacent digit groups (13 to 19 digits)
   that passes the Luhn check, taking the union of overlapping candidates, so it can over-redact
   long lists of short numbers by chance and it cannot catch obfuscated or spelled-out numbers.

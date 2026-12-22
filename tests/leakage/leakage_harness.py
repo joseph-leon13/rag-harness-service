@@ -16,18 +16,30 @@ Scenarios are the adversarial corpora and queries, independent of the dimension.
 
 Observations are plain dicts. Scores are compared with `==` (bit-equal on the memory backend).
 
-What the observation covers: the pipeline output, each candidate leg's own ranked chunk ids and
-NATIVE scores (cosine, BM25, identifier match counts, so a shifted BM25 statistic is visible even
-though fusion only uses ranks), the stale-embedding and stale-analyzer counts, the parent-block
-read, `retrieve_only`, the query and stream responses, resume, and the exact chat-model messages.
+What is covered, and where (all files in this directory):
+- retrieval pipeline (memory): pipeline output, each candidate leg's own ranked chunk ids and
+  NATIVE scores (cosine, BM25, identifier match counts, so a shifted BM25 statistic is visible even
+  though fusion only uses ranks), the stale counts, the parent-block read and `retrieve_only`;
+- retrieval pipeline (Postgres): the same observation on real Postgres, scores at 1e-12 relative
+  tolerance (test_leakage_invariance_postgres.py);
+- answering paths (memory): query, stream, approval, and multi-turn threads with resume, rewind
+  (replay and fork) and the checkpoint listing, including the exact chat-model messages
+  (leakage_state.py);
+- history compaction, approval with an edited question and a declined approval (memory);
+- the shipped default configuration (lexical on, identifier off): retrieval pipeline only;
+- feedback, the review queue and retrieval-only eval runs (memory, service level);
+- job status across the hiding dimensions (a documented residual, pinned on both backends).
+Every registered mutant has a detecting test (test_leakage_mutants.py).
+Documents are written through real ingestion; only states ingestion never produces (another
+embedding model, an old analyzer stamp, a parent block) are written to the repository.
 
-Blind spots (not covered here): Postgres twin worlds (the backend-parity suite in
-tests/contract compares both backends against an oracle instead), the "held attribute" direction
-(a caller who DOES hold the attribute sees the document: tests/contract), thread continuation
-(resume of an older turn, rewind), feedback, review, evals and the document endpoints. BM25
-statistics are mutation-proven for documents hidden by classification and by attributes: the
-in-memory index is partitioned per tenant, so another tenant's documents cannot reach its
-statistics by construction.
+Blind spots (not covered here): conversations, feedback, review and eval runs on Postgres; the
+dense-only configuration on Postgres; full (answering) eval runs and the LLM judge; the "held
+attribute" direction (a caller who DOES hold the attribute sees the document: tests/contract);
+timing. The hidden-vs-missing byte comparison for document, thread and candidate ids lives in
+tests/authz. BM25 statistics are mutation-proven for documents hidden by classification and by
+attributes: tenant scoping is a separate predicate, so another tenant's documents cannot reach a
+tenant's statistics through the scope.
 """
 
 from collections.abc import Callable, Iterator
@@ -82,13 +94,15 @@ class Placement:
     tags: frozenset[str] = frozenset()
 
     @property
-    def has_attributes(self) -> bool:
-        return self.department is not None or self.region is not None or bool(self.tags)
-
-    @property
     def uploader(self) -> Identity:
+        """Holds exactly the placement's attributes: a caller may only write what it can read."""
         return Identity(
-            tenant_id=self.tenant_id, user_id="uploader", clearance=Classification.RESTRICTED
+            tenant_id=self.tenant_id,
+            user_id="uploader",
+            clearance=Classification.RESTRICTED,
+            departments=frozenset({self.department} if self.department else ()),
+            regions=frozenset({self.region} if self.region else ()),
+            tags=self.tags,
         )
 
 
@@ -178,7 +192,7 @@ class RawDoc:
 
     doc_id: str
     text: str
-    kind: str  # "stale_embedding" | "stale_analyzer" | "parented" | "plain"
+    kind: str  # "stale_embedding" | "stale_analyzer" | "parented"
 
 
 @dataclass(frozen=True)
@@ -209,12 +223,14 @@ SCENARIOS: tuple[Scenario, ...] = (
         visible=(
             Doc("v-guide", "error codes are documented in the troubleshooting guide"),
             Doc("v-retry", "retry the request after a timeout and check the gateway"),
+            Doc("v-code", "ERR-2001 means the disk is full so free some space"),
         ),
         hidden=(
             Doc("h-err", "ERR-4031 means the token expired so reissue the token"),
             Doc("h-sku", "stock keeping unit SKU-304 is discontinued"),
         ),
-        questions=("what does ERR-4031 mean", "is SKU-304 still sold"),
+        # the last one has a visible match: the identifier leg's positive control
+        questions=("what does ERR-4031 mean", "is SKU-304 still sold", "what does ERR-2001 mean"),
     ),
     Scenario(
         # a rare term: hidden documents would move its document frequency, the corpus size N and
@@ -285,17 +301,15 @@ class World:
     ingested: list[str] = field(default_factory=list)
 
     async def ingest(self, doc: Doc, placement: Placement) -> None:
-        if placement.has_attributes:
-            # ingestion does not carry document attributes yet: write the chunk straight to the
-            # repository, built exactly as a plain ingested chunk would be
-            await self.ingest_raw(RawDoc(doc.doc_id, doc.text, "plain"), placement)
-            return
         job = await self.ingestion.submit(
             placement.uploader,
             filename=f"{doc.doc_id}.txt",
             content=doc.text.encode(),
             classification=placement.classification,
             doc_id=doc.doc_id,
+            department=placement.department,
+            region=placement.region,
+            tags=placement.tags,
         )
         await self.ingestion.wait_idle()
         done = await self.ingestion.get_job(placement.uploader, job.job_id)
@@ -349,12 +363,19 @@ async def build_world(
     hidden_present: bool,
     lexical: bool,
     hitl: bool = False,
+    identifier: bool | None = None,
+    **stack_settings: Any,
 ) -> World:
-    """`lexical=False` is the dense-only configuration; True is the shipped hybrid default."""
-    overrides: dict[str, Any] = {"hitl": hitl, "profile": tech_profile()}
-    if not lexical:
-        overrides.update(retrieval_lexical_enabled=False, retrieval_identifier_enabled=False)
-    stack = stack_factory(**overrides)
+    """`lexical=False` is the dense-only configuration; True turns every leg on: the shipped
+    hybrid default plus the identifier leg, which is off by default (`identifier=False` with
+    `lexical=True` is the shipped default itself). Other keywords go to `stack_factory`."""
+    stack = stack_factory(
+        hitl=hitl,
+        profile=tech_profile(),
+        retrieval_lexical_enabled=lexical,
+        retrieval_identifier_enabled=lexical if identifier is None else identifier,
+        **stack_settings,
+    )
     blobs = InMemoryBlobStore()
     ingestion = IngestionService(
         policy=default_engine(),
@@ -399,8 +420,9 @@ async def build_twins(
     *,
     lexical: bool,
     hitl: bool = False,
+    **world_settings: Any,
 ) -> TwinWorlds:
-    common: dict[str, Any] = {"lexical": lexical, "hitl": hitl}
+    common: dict[str, Any] = {"lexical": lexical, "hitl": hitl, **world_settings}
     return TwinWorlds(
         visible=await build_world(
             stack_factory, dimension, scenario, hidden_present=False, **common
@@ -412,17 +434,17 @@ async def build_twins(
 # ----------------------------------------------------------------------------- observations
 
 
-def scrub(value: Any) -> Any:
-    """Plain, comparable structure with the volatile keys removed."""
+def scrub(value: Any, drop: frozenset[str] = VOLATILE_KEYS) -> Any:
+    """Plain, comparable structure with the `drop` keys removed."""
     if isinstance(value, dict):
-        return {k: scrub(v) for k, v in value.items() if k not in VOLATILE_KEYS}
+        return {k: scrub(v, drop) for k, v in value.items() if k not in drop}
     if isinstance(value, (list, tuple)):
-        return [scrub(item) for item in value]
+        return [scrub(item, drop) for item in value]
     if hasattr(value, "model_dump"):
-        return scrub(value.model_dump(mode="json"))
+        return scrub(value.model_dump(mode="json"), drop)
     if is_dataclass(value) and not isinstance(value, type):
         fields_ = {f.name: getattr(value, f.name) for f in dataclass_fields(value)}
-        return scrub({"__type__": type(value).__name__, **fields_})
+        return scrub({"__type__": type(value).__name__, **fields_}, drop)
     return value
 
 
@@ -490,14 +512,42 @@ async def observe_legs(world: World, question: str, config: Any) -> dict[str, An
             "native_scores": [c.leg_scores[leg.name] for c in found],
             "dense_scores": [c.dense_score for c in found],
         }
-    # repository reads that are not legs: stale counts and the parent-block read
+    # repository reads that are not legs: stale counts, the parent-block read and the two
+    # document reads
     scenario = world.scenario
     raw_ids = [raw.doc_id for raw in (*scenario.visible_raw, *scenario.hidden_raw)]
     keys = [(doc_id, "p1") for doc_id in sorted(set(raw_ids))]
     parents = await stack.vectors.get_parent_blocks(
         world.caller.tenant_id, keys, scope=request.scope
     )
+    every_id = sorted(
+        d.doc_id
+        for d in (
+            *scenario.visible,
+            *scenario.hidden,
+            *scenario.visible_raw,
+            *scenario.hidden_raw,
+        )
+    )
+    documents = {}
+    for doc_id in every_id:
+        info = await stack.vectors.get_visible_document(
+            world.caller.tenant_id, doc_id, scope=request.scope
+        )
+        # the timestamps differ between worlds by construction: compare what the policy sees
+        documents[doc_id] = info and [
+            info.classification.value,
+            info.department,
+            info.region,
+            sorted(info.tags),
+        ]
     observed["repository_reads"] = {
+        "documents": documents,
+        "visible_doc_ids": sorted(
+            await stack.vectors.visible_doc_ids(
+                world.caller.tenant_id, every_id, scope=request.scope
+            )
+        ),
         "parent_blocks": {f"{doc}/{parent}": text for (doc, parent), text in parents.items()},
         "stale_embedding_chunks": await stack.vectors.count_stale_embeddings(
             world.caller.tenant_id,
@@ -609,22 +659,29 @@ def dense_ignores_scope(patcher: Any) -> Iterator[None]:
 
 
 @contextmanager
-def lexical_legs_ignore_classification(patcher: Any) -> Iterator[None]:
-    """Mutant: the BM25 and identifier legs ignore the caller's classifications."""
+def lexical_ignores_scope(patcher: Any) -> Iterator[None]:
+    """Mutant: the BM25 leg ignores the caller's classification and attributes."""
     lexical = InMemoryVectorRepository.search_lexical
-    identifiers = InMemoryVectorRepository.search_identifiers
 
     async def leaky_lexical(self, *args, scope, **kwargs):
         return await lexical(
             self, *args, scope=scope_for(scope.tenant_id, **ALL_ATTRIBUTES), **kwargs
         )
 
+    patcher.setattr(InMemoryVectorRepository, "search_lexical", leaky_lexical)
+    yield
+
+
+@contextmanager
+def identifiers_ignore_scope(patcher: Any) -> Iterator[None]:
+    """Mutant: the identifier leg ignores the caller's classification and attributes."""
+    identifiers = InMemoryVectorRepository.search_identifiers
+
     async def leaky_identifiers(self, *args, scope, **kwargs):
         return await identifiers(
             self, *args, scope=scope_for(scope.tenant_id, **ALL_ATTRIBUTES), **kwargs
         )
 
-    patcher.setattr(InMemoryVectorRepository, "search_lexical", leaky_lexical)
     patcher.setattr(InMemoryVectorRepository, "search_identifiers", leaky_identifiers)
     yield
 
@@ -780,8 +837,9 @@ CLASSIFICATION_AND_ATTRIBUTES = ("classification", *ATTRIBUTES)
 MUTANTS: dict[str, Mutant] = {
     "dense ignores attribute rules on memory": Mutant(dense_ignores_attributes, ATTRIBUTES),
     "dense ignores scope on memory": Mutant(dense_ignores_scope, BOTH),
-    "lexical legs ignore classification on memory": Mutant(
-        lexical_legs_ignore_classification, CLASSIFICATION_AND_ATTRIBUTES
+    "lexical ignores scope on memory": Mutant(lexical_ignores_scope, CLASSIFICATION_AND_ATTRIBUTES),
+    "identifiers ignore scope on memory": Mutant(
+        identifiers_ignore_scope, CLASSIFICATION_AND_ATTRIBUTES, ("identifier_only_in_hidden",)
     ),
     "stale counts ignore scope": Mutant(
         stale_counts_ignore_scope, BOTH, ("stale_and_parented_hidden_documents",)

@@ -464,6 +464,28 @@ async def test_thread_sources_of_an_unknown_thread_user_or_tenant_are_empty(repo
     assert await traces.thread_source_doc_ids("tenant-c", "user-1", "th1") == frozenset()
 
 
+async def test_a_trace_keeps_its_source_documents(repos):
+    stored = make_trace("s1", source_doc_ids=("doc-z", "doc-a"))
+    await repos.traces.save(stored)
+
+    assert await repos.traces.get("tenant-a", "s1") == stored
+
+
+async def test_thread_sources_include_each_traces_cumulative_sources(repos):
+    traces = repos.traces
+    await traces.save(make_trace("s1", retrieved_doc_ids=("d1",), source_doc_ids=("lost", "d1")))
+    later = T0 + timedelta(seconds=1)
+    await traces.save(
+        make_trace("s2", retrieved_doc_ids=("d2",), source_doc_ids=("after",), created_at=later)
+    )
+
+    everything = await traces.thread_source_doc_ids("tenant-a", "user-1", "th1")
+    through = await traces.thread_source_doc_ids("tenant-a", "user-1", "th1", through="s1")
+
+    assert everything == {"d1", "d2", "lost", "after"}
+    assert through == {"d1", "lost"}
+
+
 @pytest.mark.parametrize("through", ["missing", "b1", "t2", "x1"])
 async def test_thread_sources_refuse_a_through_trace_that_is_not_this_users_in_this_thread(
     repos, through

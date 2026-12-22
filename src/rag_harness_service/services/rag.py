@@ -284,11 +284,13 @@ class RagService:
     ) -> ContinuationGrant:
         """THE gate for stored thread state: the thread may continue only if every document it was
         built from is readable by the CURRENT caller. Sources are the documents in the snapshot's
-        stored chunks (a resume or replay reuses them) UNION every document the caller's own
-        answered turns of this thread retrieved (their text is in the history). Over-including is
-        the safe direction. A new thread has neither, so it takes the same path."""
-        stored = (getattr(snapshot, "values", None) or {}).get("retrieved") or []
-        from_snapshot = {chunk["doc_id"] for chunk in stored}
+        stored chunks (a resume or replay reuses them), the snapshot's `source_doc_ids` (what the
+        answers in its history were built from, checkpointed with them) and the caller's own
+        answered turns of this thread (which cover checkpoints written before that field).
+        Over-including is the safe direction. A new thread has none, so it takes the same path."""
+        values = getattr(snapshot, "values", None) or {}
+        from_snapshot = {chunk["doc_id"] for chunk in values.get("retrieved") or []}
+        from_snapshot.update(values.get("source_doc_ids") or [])
         from_turns = await self._traces.thread_source_doc_ids(
             identity.tenant_id, identity.user_id, thread_id
         )
@@ -371,6 +373,7 @@ class RagService:
                 question=values["question"],
                 effective_question=values["effective_question"],
                 retrieved_doc_ids=tuple(doc_ids),
+                source_doc_ids=tuple(values.get("source_doc_ids") or ()),
                 retrieved_chunk_ids=tuple(chunk["chunk_id"] for chunk in retrieved),
                 answer=values["answer"],
                 model_alias=model_alias,

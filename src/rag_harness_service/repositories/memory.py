@@ -638,7 +638,11 @@ class InMemoryTraceRepository(TraceRepository):
             if through not in ids:
                 raise ValueError(f"unknown trace for this thread and user: {through}")
             turns = turns[: ids.index(through) + 1]
-        return frozenset(doc_id for record in turns for doc_id in record.retrieved_doc_ids)
+        return frozenset(
+            doc_id
+            for record in turns
+            for doc_id in (*record.retrieved_doc_ids, *record.source_doc_ids)
+        )
 
 
 class InMemoryEvalDatasetRepository(EvalDatasetRepository):

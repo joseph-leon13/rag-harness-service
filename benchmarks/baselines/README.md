@@ -73,3 +73,35 @@ uv run rag-eval sanity RUN
 uv run rag-eval run --dataset scifact --split test --config benchmarks/configs/hybrid_rrf.yaml
 uv run rag-eval compare benchmarks/baselines/dense-scifact RUN --rules benchmarks/decision_rules.yaml
 ```
+
+## Before and after permission filtering, 2026-12-21
+
+The authorization work ([ADR 0004](../../docs/adr/0004-one-compiled-visibility-predicate.md))
+replaced every hand-written clearance check with one compiled filter. This checks that existing
+search did not change. "Before" is commit `ebd0115`; "after" is `dc98e7b`.
+
+**Quality.** All six baselines above (SciFact and synthetic; dense, keyword and hybrid) were re-run
+on the new code with the memory backend. All 1,062 per-query results (rankings and metrics) equal
+the frozen ones exactly, with zero hidden leaks and zero permission violations. The runs reused the
+cached `openai/bge-m3` vectors of the original runs, so no model was called.
+
+**Speed on Postgres.** Median retrieval time over the first 30 SciFact test queries (14,698 chunks,
+hybrid), alternating old and new code:
+
+| Round | Before | After |
+| --- | --- | --- |
+| 1 | 3.48 s | 3.75 s |
+| 2 | 3.62 s | 3.67 s |
+| 3 | 3.41 s | 3.35 s |
+
+The differences are within the variation between rounds. The memory backend showed the same: 0.58 s
+and 0.72 s before, 0.63 s and 0.65 s after, over two rounds.
+
+What this does not show:
+
+- These datasets carry no department, region or tag restrictions, so this is not a measurement of
+  search quality on restricted documents. The leakage tests cover what a restricted document may
+  reveal.
+- The timings come from a laptop that was also doing other work. They support "no measurable
+  slowdown", not an absolute speed. Several seconds per query is slow, and it was before this
+  change too; the cause has not been investigated yet.

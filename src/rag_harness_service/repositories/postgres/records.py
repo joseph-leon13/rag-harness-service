@@ -34,7 +34,8 @@ _TRACE_COLUMNS = (
     "trace_id, tenant_id, user_id, thread_id, question, effective_question, retrieved_doc_ids, "
     "retrieved_chunk_ids, answer, model_alias, model_id, prompt_version, skill_name, "
     "skill_version, execution_modes, citations_verified, unknown_citations, origin, "
-    "max_classification, created_at, retrieval_config_hash, retrieval_diagnostics"
+    "max_classification, created_at, retrieval_config_hash, retrieval_diagnostics, "
+    "source_doc_ids"
 )
 _FEEDBACK_COLUMNS = (
     "feedback_id, tenant_id, user_id, trace_id, rating, comment, corrected_answer, "
@@ -71,6 +72,7 @@ def _trace_from_row(row: dict[str, Any]) -> TraceRecord:
         else Classification(max_classification),
         retrieval_config_hash=row["retrieval_config_hash"],
         retrieval_diagnostics=row["retrieval_diagnostics"],
+        source_doc_ids=tuple(row["source_doc_ids"]),
     )
 
 
@@ -157,6 +159,7 @@ class PostgresTraceRepository(TraceRepository):
                     None
                     if record.retrieval_diagnostics is None
                     else Jsonb(dict(record.retrieval_diagnostics)),
+                    list(record.source_doc_ids),
                 ),
             )
 
@@ -183,7 +186,7 @@ class PostgresTraceRepository(TraceRepository):
     ) -> frozenset[str]:
         async with self._db.tenant_tx(tenant_id) as cur:
             await cur.execute(
-                "SELECT trace_id, retrieved_doc_ids FROM rag.traces "
+                "SELECT trace_id, retrieved_doc_ids, source_doc_ids FROM rag.traces "
                 "WHERE tenant_id = %s AND user_id = %s AND thread_id = %s "
                 "ORDER BY created_at, trace_id",  # trace_id is COLLATE "C": codepoint order
                 (tenant_id, user_id, thread_id),
@@ -194,7 +197,11 @@ class PostgresTraceRepository(TraceRepository):
             if through not in ids:
                 raise ValueError(f"unknown trace for this thread and user: {through}")
             turns = turns[: ids.index(through) + 1]
-        return frozenset(doc_id for row in turns for doc_id in row["retrieved_doc_ids"])
+        return frozenset(
+            doc_id
+            for row in turns
+            for doc_id in (*row["retrieved_doc_ids"], *row["source_doc_ids"])
+        )
 
 
 class PostgresEvalDatasetRepository(EvalDatasetRepository):

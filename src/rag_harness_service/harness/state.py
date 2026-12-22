@@ -30,10 +30,19 @@ class ApprovalPayload(TypedDict):
     candidates: list[ApprovalCandidate]
 
 
+def union_doc_ids(current: list[str] | None, update: Iterable[str] | None) -> list[str]:
+    """Reducer of `source_doc_ids`: unique, first seen first, JSON-serialisable."""
+    return list(dict.fromkeys([*(current or []), *(update or [])]))
+
+
 class HarnessState(TypedDict):
     # ---- thread-scoped ----
     messages: Annotated[list[AnyMessage], add_messages]  # only complete human/AI pairs
     summary: NotRequired[str]  # rolling compaction summary
+    # Every document behind an answer in `messages` (and so behind `summary`). Written by the
+    # synthesize node in the same update as the messages, so an answer is never stored without its
+    # sources. NotRequired: absent from checkpoints written before it, so readers use .get.
+    source_doc_ids: NotRequired[Annotated[list[str], union_doc_ids]]
     # ---- per-turn ----
     turn_id: str  # == trace_id
     question: str  # redacted
@@ -58,7 +67,7 @@ class HarnessState(TypedDict):
     retrieval_diagnostics: NotRequired[dict[str, Any]]
 
 
-THREAD_SCOPED_FIELDS: Final = frozenset({"messages", "summary"})
+THREAD_SCOPED_FIELDS: Final = frozenset({"messages", "summary", "source_doc_ids"})
 PER_TURN_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
     {
         "turn_id": "",

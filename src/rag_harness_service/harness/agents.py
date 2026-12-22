@@ -243,6 +243,7 @@ def make_synthesize_node(deps: HarnessDeps):
             answer_message = AIMessage(content=INSUFFICIENT_CONTEXT_ANSWER)
             return {
                 "messages": [HumanMessage(content=question), answer_message],
+                "source_doc_ids": [],
                 "answer": INSUFFICIENT_CONTEXT_ANSWER,
                 "status": TurnStatus.ANSWERED.value,
                 "cited_doc_ids": [],
@@ -292,6 +293,7 @@ def make_synthesize_node(deps: HarnessDeps):
             span["verified"] = check.verified
         return {
             "messages": [HumanMessage(content=question), answer_message],
+            "source_doc_ids": [chunk["doc_id"] for chunk in chunks],  # with the messages, always
             "answer": answer,
             "status": TurnStatus.ANSWERED.value,
             "cited_doc_ids": list(check.cited_doc_ids),
