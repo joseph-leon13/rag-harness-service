@@ -197,9 +197,9 @@ def test_example_env_files_hold_no_secret_values():
                     assert not value.strip(), (name, key)
 
 
-def test_readme_docker_commands_reference_real_files():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    section = readme.split("## Run with Docker", 1)[1].split("\n## ", 1)[0]
+def test_documented_docker_commands_reference_real_files():
+    running = (ROOT / "docs/RUNNING.md").read_text(encoding="utf-8")
+    section = running.split("## Run with Docker", 1)[1].split("\n## ", 1)[0]
     for relative in (
         "scripts/make_dev_secrets.py",
         "compose.env.example",

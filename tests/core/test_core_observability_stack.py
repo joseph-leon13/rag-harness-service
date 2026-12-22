@@ -1,7 +1,7 @@
 """The observability stack in Compose: what the collector lets through, what the viewers expose,
 and the Gateway's telemetry switches. Static checks of the committed files; the live check (marker
-text through the running stack, then searched for in Jaeger and Prometheus) is in the README's
-manual steps."""
+text through the running stack, then searched for in Jaeger and Prometheus) is
+described in docs/TELEMETRY.md."""
 
 from pathlib import Path
 

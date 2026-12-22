@@ -164,5 +164,5 @@ streamed, through the app with the scoped service key.
 
 8. **Passed.** The Gateway container reaches the inference servers through `host.docker.internal`
    on ports bound to the Docker bridge address; a server published only on the host's `127.0.0.1`
-   is not reachable (see the README). The Gateway also ran for days under its read-only root
+   is not reachable (see [Running it](../RUNNING.md)). The Gateway also ran for days under its read-only root
    posture and served these calls.

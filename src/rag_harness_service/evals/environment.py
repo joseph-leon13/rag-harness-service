@@ -87,7 +87,7 @@ def load_settings(env_file: Path | str | None, backend: Backend = "memory") -> S
     if not path.is_file():
         raise EvalEnvironmentError(
             f"env file {str(path)!r} not found; create it with GATEWAY_BASE_URL, GATEWAY_API_KEY "
-            "and EMBEDDING_ALIAS (see README, Benchmarks)"
+            "and EMBEDDING_ALIAS (see docs/EVALUATION.md)"
         )
     try:
         settings = Settings(_env_file=path, storage_backend=backend)
