@@ -31,7 +31,7 @@ What is built today, and what is planned:
 | OpenTelemetry traces and metrics, with a collector, trace viewer and metrics store in Compose | Built |
 | Hybrid (BM25 + dense) retrieval, measured before and after on SciFact (see "Results") | Built, on by default |
 | Published BEIR results across more datasets, with cloud models | Planned |
-| Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Built; quality and latency measurements and the design record still to come |
+| Role and attribute based access (RBAC and ABAC) compiled to one SQL predicate | Built and measured ([ADR 0004](docs/adr/0004-one-compiled-visibility-predicate.md)) |
 
 ### Architecture
 
@@ -159,6 +159,24 @@ default (v1) tuple format, and `aupdate_state(..., as_node=...)`. The canary tes
 
 ## Run it
 
+### Try it without any accounts
+
+With Docker (Compose v2.24.4 or newer) and [uv](https://docs.astral.sh/uv/); no API key or GPU:
+
+```bash
+uv run python scripts/demo.py          # build, start, ingest, ask as two users
+uv run python scripts/demo.py --down   # remove the demo's containers and volumes
+```
+
+**The models are fake.** A deterministic stand-in behind the real Gateway quotes whatever passages
+were retrieved, so this shows the plumbing and the permissions, not answer quality. One user gets
+the restricted documents in the answer and citations; for the other they leave no trace, and
+fetching one returns the same `404` as a missing document. The demo is a separate Compose project
+(`rag-harness-demo`, app on `127.0.0.1:58100`) that shares only the `secrets/` directory with your
+normal stack.
+
+### Run the app yourself
+
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
@@ -204,7 +222,7 @@ Prerequisites: Docker with Compose v2.24 or newer (`env_file` with `required: fa
 Gateway has an upstream. The default config expects OpenAI-compatible servers you run (a chat model
 and an embedding model; see `gateway.env.example`). To use a cloud provider instead, adapt
 `docker/litellm/config.bedrock.example.yaml` with your own credentials; that example is untested.
-There is no keyless demo path yet.
+To try the stack without any of that, see "Try it without any accounts" above.
 Everything runs under the fixed Compose project name `rag-harness`; the volumes are
 `rag-harness-pgdata` and `rag-harness-gwdata`, and the networks `rag-harness-backend`,
 `rag-harness-gatewayfront` and `rag-harness-gatewaydb`.

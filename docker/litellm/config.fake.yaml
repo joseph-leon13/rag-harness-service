@@ -1,0 +1,54 @@
+# FAKE MODELS: the Gateway config of the keyless demo (docker-compose.demo.yml). NOT A REAL MODEL.
+# All three aliases go to docker/fake-upstream/server.py, which answers deterministically without
+# any model. The model ids and `model_info.id` say FAKE so that response headers, traces and
+# benchmark run manifests cannot pass for a real model.
+#
+# Aliases and settings must stay equal to config.yaml (tests/core/test_core_demo_stack.py); only
+# the model ids differ. `embed` here is NOT the released embedding space: it may only ever write to
+# the demo project's own database. The fake returns 1024 dimensions, like the model config.yaml names.
+model_list:
+  - model_name: fast
+    litellm_params:
+      model: openai/FAKE-chat-no-model
+      api_base: os.environ/CHAT_API_BASE
+      api_key: os.environ/CHAT_API_KEY
+    model_info: {id: fast-FAKE-no-model-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: smart
+    litellm_params:
+      model: openai/FAKE-chat-no-model
+      api_base: os.environ/CHAT_API_BASE
+      api_key: os.environ/CHAT_API_KEY
+    model_info: {id: smart-FAKE-no-model-1, mode: chat, supported_endpoints: ["/v1/chat/completions"], enforce_supported_endpoints: true}
+  - model_name: embed
+    litellm_params:
+      model: openai/FAKE-embed-no-model
+      api_base: os.environ/EMBEDDING_API_BASE
+      api_key: os.environ/EMBEDDING_API_KEY
+    model_info: {id: embed-FAKE-no-model-1, mode: embedding, supported_endpoints: ["/v1/embeddings"], enforce_supported_endpoints: true}
+
+litellm_settings:
+  request_timeout: 55 # below the service's 60 s client timeout (tested)
+  num_retries: 0 # one retry layer: the service client (ADR 0002); also set under router_settings
+  set_verbose: false # a verbose Gateway prints prompts
+  json_logs: true
+  # OpenTelemetry to the collector (endpoint and protocol from the compose environment). The
+  # callback records prompts and responses by default; this switch forces it to record no message
+  # content, for this and every other callback. The collector still drops events, status messages
+  # and every attribute off its allow-list, because the Gateway's error spans carry error text.
+  callbacks: ["otel"]
+  turn_off_message_logging: true
+
+router_settings:
+  num_retries: 0 # precedence against litellm_settings.num_retries is undocumented: set both
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  allow_client_side_credentials: false # the default; set explicitly and pinned by a test
+  store_model_in_db: false # this file is the source of truth
+  store_prompts_in_spend_logs: false
+  disable_error_logs: true # provider errors can echo request text; stdout keeps the trail
+  maximum_spend_logs_retention_period: 30d
+  # Readiness then reports litellm_version (v1.112.3 puts it nowhere else on that route); the
+  # extra detail is reachable only on loopback and the compose network.
+  allow_public_health_readiness_details: true
+  include_call_id_in_error_body: true # error bodies carry litellm_call_id for log correlation

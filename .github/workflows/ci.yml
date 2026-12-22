@@ -56,6 +56,19 @@ jobs:
       # The live Gateway smoke tests are marker-gated and skip themselves; -m gateway is not needed.
       - run: uv run pytest -m "not postgres" -q
 
+  # The whole Compose stack with FAKE models, from a fresh clone: the real API, Gateway and
+  # Postgres. The script fails unless a restricted document reaches only the user who may read it.
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run python scripts/demo.py
+
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,0 +1,105 @@
+# KEYLESS DEMO with FAKE models. No language model runs: `fake-upstream` answers every chat and
+# embedding call deterministically (docker/fake-upstream/server.py), behind the real Gateway.
+# It shows the plumbing and the permissions, never answer quality.
+#
+# Always layered on the base file, normally through `uv run python scripts/demo.py`:
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile dev ...
+# It is a SEPARATE project: its own containers, volumes, networks, image tag and loopback ports, so
+# it runs beside the normal stack and never touches its data. Fake embeddings must never enter a
+# real index (the stored embedding identity is the alias, so they would not be told apart).
+# Compose APPENDS lists when it merges files: `!override` replaces one and `!reset` removes it
+# (Compose v2.24.4 or newer). tests/core/test_core_demo_stack.py pins the merged result.
+name: rag-harness-demo
+
+services:
+  db:
+    ports: !override ["127.0.0.1:55532:5432"]
+
+  migrate:
+    image: rag-harness-service:demo
+
+  fake-upstream:
+    # NOT A MODEL. Reuses the app image for its Python; only the Gateway can reach it.
+    build: {context: ., target: runtime}
+    image: rag-harness-service:demo
+    profiles: [dev]
+    command:
+      - python
+      - /srv/fake-upstream/server.py
+      - --host=0.0.0.0
+      - --allow-non-loopback # reachable only on the internal fakeupstream network, no port
+      - --port=8099
+      - --embed-dim=1024 # the width of the model it stands in for
+      - --chat-model=FAKE-chat-no-model # must match docker/litellm/config.fake.yaml
+      - --embed-model=FAKE-embed-no-model
+    volumes:
+      - ./docker/fake-upstream/server.py:/srv/fake-upstream/server.py:ro
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/v1/models', timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [fakeupstream]
+    restart: unless-stopped
+
+  gateway:
+    env_file: !reset [] # a developer's gateway.env never applies to the demo
+    extra_hosts: !reset [] # no route to model servers on the host
+    environment:
+      CHAT_API_BASE: http://fake-upstream:8099/v1
+      EMBEDDING_API_BASE: http://fake-upstream:8099/v1
+      # Placeholders, not secrets: LiteLLM requires some key string; the fake ignores it. The
+      # developer's chat_api_key and embedding_api_key files are not mounted at all.
+      CHAT_API_KEY: fake-placeholder-not-a-secret
+      EMBEDDING_API_KEY: fake-placeholder-not-a-secret
+      CHAT_API_KEY_FILE: !reset null
+      EMBEDDING_API_KEY_FILE: !reset null
+      GATEWAY_FILE_ENV: LITELLM_MASTER_KEY LITELLM_SALT_KEY DATABASE_PASSWORD
+      OTEL_SERVICE_NAME: rag-harness-gateway-fake-models
+    secrets: !override
+      - gateway_master_key
+      - gateway_salt_key
+      - gateway_db_password
+    volumes:
+      # Merged by container path: this replaces the base file's config.yaml mount.
+      - ./docker/litellm/config.fake.yaml:/app/config.yaml:ro
+    ports: !override ["127.0.0.1:54100:4000"]
+    depends_on:
+      fake-upstream: {condition: service_healthy}
+    networks: [fakeupstream]
+
+  gateway-bootstrap:
+    image: rag-harness-service:demo
+
+  app:
+    image: rag-harness-service:demo
+    env_file: !reset [] # a developer's compose.env never applies to the demo
+    environment:
+      TELEMETRY_SERVICE_NAME: rag-harness-service-fake-models
+    ports: !override ["127.0.0.1:58100:8000"]
+
+  jaeger:
+    ports: !override ["127.0.0.1:56786:16686"]
+
+  prometheus:
+    ports: !override ["127.0.0.1:59190:9090"]
+
+volumes:
+  pgdata: {name: rag-harness-demo-pgdata}
+  gwdata: {name: rag-harness-demo-gwdata}
+
+networks:
+  backend: {name: rag-harness-demo-backend}
+  gatewayfront: {name: rag-harness-demo-gatewayfront}
+  gatewaydb: {name: rag-harness-demo-gatewaydb}
+  telemetry: {name: rag-harness-demo-telemetry}
+  telemetrystore: {name: rag-harness-demo-telemetry-store}
+  telemetryui: {name: rag-harness-demo-telemetry-ui}
+  # The Gateway and the fake upstream only. Internal: no route out.
+  fakeupstream: {name: rag-harness-demo-fake-upstream, internal: true}

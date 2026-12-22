@@ -3,7 +3,9 @@
 This is a deterministic fake upstream used by the demo and CI so the service runs with no cloud
 and no GPU. It speaks the three routes the LiteLLM Gateway calls against a model provider
 (/v1/models, /v1/embeddings, /v1/chat/completions) and answers the same every run: embeddings are
-a hashed bag of words, L2-normalised, chat replies are built only from the last user message.
+a hashed bag of words, L2-normalised, chat replies are built only from the last user message. When
+that message carries the service's retrieved-context block, the reply quotes each passage and cites
+its doc_id, so citations can be followed end to end; otherwise it echoes the message.
 
 It is NOT part of the service, NOT a security boundary, and NOT a model. It never logs request
 bodies or headers, and it imposes no auth of its own by design.
@@ -23,6 +25,13 @@ from typing import Any
 MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
 MAX_DRAIN_BYTES = 8 * 1024 * 1024  # an oversize body up to this is read and discarded
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+QUOTE_CHARS = 160  # per passage
+MAX_QUOTES = 5
+# The shape core/safety.wrap_untrusted_context writes (pinned by a test).
+_DOCUMENT = re.compile(
+    r'<document doc_id="([A-Za-z0-9._-]+)" chunk_id="[^"]*" score="[^"]*">\n(.*?)\n</document>',
+    re.DOTALL,
+)
 
 
 def _error(status: int, message: str, error_type: str = "invalid_request_error") -> dict[str, Any]:
@@ -54,6 +63,19 @@ def _embedding_vector(text: str, embed_dim: int) -> list[float]:
 
 def _collapse(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _answer(content: str) -> str:
+    """The reply to `content`: quoted and cited passages when it carries retrieved context."""
+    quotes = []
+    if "<untrusted_context>" in content:
+        for doc_id, text in _DOCUMENT.findall(content)[:MAX_QUOTES]:
+            # Brackets in a passage would read as citations: only the doc_id is one.
+            quote = _collapse(text).replace("[", "(").replace("]", ")")[:QUOTE_CHARS]
+            quotes.append(f'"{quote}" [{doc_id}]')
+    if quotes:
+        return "FAKE ANSWER (no model ran; quoting the retrieved passages): " + " ".join(quotes)
+    return "FAKE ANSWER: " + _collapse(content)[:120]
 
 
 class FakeUpstreamHandler(BaseHTTPRequestHandler):
@@ -203,7 +225,7 @@ class FakeUpstreamHandler(BaseHTTPRequestHandler):
         content = last.get("content") if isinstance(last, dict) else None
         if not isinstance(content, str):
             content = ""
-        answer = "FAKE ANSWER: " + _collapse(content)[:120]
+        answer = _answer(content)
 
         if body.get("stream"):
             self._stream_chat(model, answer)
