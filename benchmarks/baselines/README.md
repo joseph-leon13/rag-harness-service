@@ -103,5 +103,10 @@ What this does not show:
   search quality on restricted documents. The leakage tests cover what a restricted document may
   reveal.
 - The timings come from a laptop that was also doing other work. They support "no measurable
-  slowdown", not an absolute speed. Several seconds per query is slow, and it was before this
-  change too; the cause has not been investigated yet.
+  slowdown", not an absolute speed.
+
+**Why it took seconds, and the fix (same day).** The delay was older than this change. Postgres
+recomputed the collection-wide keyword statistics for every matching chunk instead of once per
+query. With both statistics marked `MATERIALIZED`, the median over the same 30 queries is 0.45 s and
+0.47 s (two runs). All 600 SciFact results on Postgres (hybrid and keyword only) still equal the
+frozen ones exactly. A test checks the query plan, because the results alone cannot show this.

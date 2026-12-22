@@ -72,6 +72,8 @@ visible AS MATERIALIZED (
 # q maps each member token to its group key. Postings are summed per (chunk, group): a synonym
 # group's tf is the sum of its members' tfs, and its df counts chunks containing ANY member. The
 # per-group sum runs in sorted key order (the reference's order) under COLLATE "C".
+# stats and df are MATERIALIZED: each is read once, so the planner would inline it, and its row
+# estimate for postings is so low that it then recomputes both for every matching row.
 _LEXICAL_SQL = (
     """
 WITH q AS (
@@ -79,7 +81,7 @@ WITH q AS (
 """
     + _VISIBLE_CTE
     + """,
-stats AS (SELECT count(*)::float8 AS n, avg(term_count)::float8 AS avgdl FROM visible),
+stats AS MATERIALIZED (SELECT count(*)::float8 AS n, avg(term_count)::float8 AS avgdl FROM visible),
 postings AS (
   SELECT v.doc_id, v.chunk_id, v.term_count, q.term_key, sum(t.tf)::float8 AS tf
   FROM rag.chunk_terms t
@@ -87,7 +89,7 @@ postings AS (
   JOIN visible v ON v.doc_id = t.doc_id AND v.chunk_id = t.chunk_id
   WHERE t.tenant_id = %(tenant)s
   GROUP BY v.doc_id, v.chunk_id, v.term_count, q.term_key),
-df AS (SELECT term_key, count(*)::float8 AS df FROM postings GROUP BY term_key),
+df AS MATERIALIZED (SELECT term_key, count(*)::float8 AS df FROM postings GROUP BY term_key),
 scored AS (
   SELECT p.doc_id, p.chunk_id,
          sum(ln(1.0 + (s.n - df.df + 0.5) / (df.df + 0.5)) * p.tf * (%(k1)s + 1.0)

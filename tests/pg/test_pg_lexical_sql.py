@@ -11,7 +11,7 @@ import pytest
 
 from rag_harness_service.core.security.identity import Classification
 from rag_harness_service.repositories.base import Bm25Params
-from rag_harness_service.repositories.postgres import lexical
+from rag_harness_service.repositories.postgres import lexical, visible
 from rag_harness_service.repositories.postgres.vector import PostgresVectorRepository
 from tests.authzhelpers import scope_allowing
 from tests.lexicalhelpers import MODEL, QUERY, analyzer, indexed_chunk, terms_of_text
@@ -129,3 +129,38 @@ async def test_the_dense_score_of_a_lexical_hit_is_the_vector_search_score(pg_db
 
     assert {h.chunk.chunk_id: h.dense_score for h in hits} == dense
     assert dense["d2#00000"] == 0.0 and all(math.isfinite(v) for v in dense.values())
+
+
+class RecordingCursor:
+    """Keeps the statement a search would run, and returns no rows."""
+
+    async def execute(self, text, arguments):
+        self.statement = (text, arguments)
+
+    async def fetchall(self):
+        return []
+
+
+async def test_the_corpus_statistics_are_computed_once_per_query(pg_db):
+    """Inlined into the scoring join, they are recomputed for every matching row: seconds per
+    query on a few thousand documents, with the same results, so only the plan shows it."""
+    recorder = RecordingCursor()
+    await visible.search_lexical(
+        recorder,
+        "A",
+        terms_of_text("alpha beta"),
+        analyzer_version=analyzer().version,
+        embedding_model=MODEL,
+        query_embedding=QUERY,
+        scope=scope_allowing("A", ALL),
+        top_k=10,
+        params=Bm25Params(k1=1.2, b=0.75),
+    )
+    text, arguments = recorder.statement
+
+    async with pg_db.tenant_tx("A") as cur:
+        await cur.execute("EXPLAIN " + text, arguments)
+        plan = [row["QUERY PLAN"].strip() for row in await cur.fetchall()]
+
+    assert "CTE stats" in plan
+    assert "CTE df" in plan

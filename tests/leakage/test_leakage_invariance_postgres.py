@@ -206,8 +206,10 @@ def _lexical_df_over_tenant(patcher: Any) -> None:
     _edit(
         patcher,
         "_LEXICAL_SQL",
-        "df AS (SELECT term_key, count(*)::float8 AS df FROM postings GROUP BY term_key)",
-        "df AS (SELECT q.term_key, count(DISTINCT (t.doc_id, t.chunk_id))::float8 AS df\n"
+        "df AS MATERIALIZED (SELECT term_key, count(*)::float8 AS df "
+        "FROM postings GROUP BY term_key)",
+        "df AS MATERIALIZED (\n"
+        "  SELECT q.term_key, count(DISTINCT (t.doc_id, t.chunk_id))::float8 AS df\n"
         "  FROM rag.chunk_terms t JOIN q ON q.term = t.term\n"
         "  JOIN rag.chunks c ON c.tenant_id = t.tenant_id AND c.doc_id = t.doc_id\n"
         "    AND c.chunk_id = t.chunk_id\n"
@@ -221,7 +223,7 @@ def _lexical_results_unfiltered(patcher: Any) -> None:
     candidates = visible._VISIBLE_CTE.replace("visible AS", "candidates AS").replace(
         "AND {scope}", "AND TRUE"
     )
-    _edit(patcher, "_LEXICAL_SQL", "stats AS (", f"{candidates.strip()},\nstats AS (")
+    _edit(patcher, "_LEXICAL_SQL", "stats AS MATERIALIZED (", f"{candidates.strip()},\nstats AS (")
     _edit(
         patcher,
         "_LEXICAL_SQL",
